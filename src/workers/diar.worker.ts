@@ -18,19 +18,38 @@ async function loadConfig(): Promise<CheckpointConfig> {
   return { model, processor };
 }
 
+async function fetchBinary(url: string): Promise<ArrayBuffer | null> {
+  const res = await fetch(url);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`${url}: ${res.status}`);
+  const type = res.headers.get("content-type") || "";
+  // vite preview answers a missing file with index.html and status 200.
+  if (type.includes("text/html")) return null;
+  const buf = await res.arrayBuffer();
+  if (buf.byteLength < 64) return null;
+  return buf;
+}
+
+async function fetchJoined(url: string, missing: string): Promise<ArrayBuffer> {
+  const whole = await fetchBinary(url);
+  if (whole) return whole;
+  const parts: ArrayBuffer[] = [];
+  for (let i = 0; i < 32; i++) {
+    const part = await fetchBinary(`${url}.part${i}`);
+    if (!part) break;
+    parts.push(part);
+  }
+  if (!parts.length) throw new Error(missing);
+  return new Blob(parts).arrayBuffer();
+}
+
 async function ensure(): Promise<StreamingDiarizer> {
   if (diarizer) return diarizer;
   const t0 = performance.now();
   const [config, model, data] = await Promise.all([
     loadConfig(),
-    fetch("/diar/model_quantized.onnx").then((r) => {
-      if (!r.ok) throw new Error("diarization graph missing");
-      return r.arrayBuffer();
-    }),
-    fetch("/diar/model_quantized.onnx_data").then((r) => {
-      if (!r.ok) throw new Error("diarization weights missing");
-      return r.arrayBuffer();
-    }),
+    fetchJoined("/diar/model_quantized.onnx", "diarization graph missing"),
+    fetchJoined("/diar/model_quantized.onnx_data", "diarization weights missing"),
   ]);
   const source: DiarizerSource = {
     config,

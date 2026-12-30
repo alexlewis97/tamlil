@@ -47,7 +47,7 @@ npm run build
 npx vercel --prod
 ```
 
-The production `dist` directory with the default packs and diarization model is about 216 MB. Vercel Hobby caps a CLI upload at 100 MB. This build needs a plan that accepts that size, or a host without that cap.
+The production `dist` directory with the default packs and diarization model is about 216 MB. Vercel rejects any single uploaded file over 100 MB. The build splits every file over 90 MiB into 60 MiB parts named `file.part0`, `file.part1`, and so on. The diarization loader fetches those parts and joins them with `Blob` before the model starts. A file that was not split is still loaded directly, which is what the dev server serves.
 
 A ready-made static build can also be uploaded as-is. Put `vercel.json` next to `index.html` so the isolation headers are applied.
 
