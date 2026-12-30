@@ -83,7 +83,7 @@ const srt = srtName ? readFileSync(`${outDir}/${srtName}`, "utf8") : "";
 console.log("srt", srt.slice(0, 180));
 
 const diarDefault = await page.$eval("[data-testid=diarize]", (el) => el.checked);
-const diar = await transcribe("/tmp/samples/two-en.wav", "diar");
+await transcribe("/tmp/samples/two-en.wav", "diar");
 const speakers = await page.$$eval(".speakers input", (els) => els.map((el) => el.value));
 const colors = await page.$$eval("[data-testid=transcript] .word", (els) => [...new Set(els.map((el) => el.style.color).filter(Boolean))]);
 const speakerCount = await page.$eval("[data-testid=speaker-count]", (el) => el.textContent);

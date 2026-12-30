@@ -1,0 +1,42 @@
+HaKaldan (הקלדן)
+Copyright for the site code belongs to the repository owner.
+
+This distribution vendors third-party models, runtimes, fonts, and a browser
+diarization pipeline. Keep these notices with any redistribution.
+
+TinyASR engine, language packs, TinyLID, and TinyPar
+  License: Apache-2.0
+  Source: https://github.com/dkaraush/tinyasr
+  Models: https://huggingface.co/TelegramMessenger/TinyASR
+  Text: LICENSE.tinyasr and public/licenses/Apache-2.0.txt
+
+Silero VAD
+  License: MIT
+  Copyright (c) 2020-present Silero Team
+  Source: https://github.com/snakers4/silero-vad
+  Text: public/licenses/MIT-silero-vad.txt
+
+NVIDIA Nemotron 3 Diarization
+  License: OpenMDW-1.1
+  Source: https://huggingface.co/nvidia/Nemotron-3-Diarization
+  ONNX export: https://huggingface.co/onnx-community/Nemotron-3-Diarization-ONNX
+  Text: public/licenses/OpenMDW-1.1.txt
+
+Browser diarization pipeline
+  License: MIT
+  Copyright (c) 2026 Ahmad Waqar
+  Source: https://github.com/khawjaahmad/nemotron-diarization-web
+  Text: LICENSE.nemotron-web and public/licenses/MIT-nemotron-diarization-web.txt
+
+ONNX Runtime Web
+  License: MIT
+  Copyright (c) Microsoft Corporation
+  Text: public/licenses/MIT-onnxruntime.txt
+
+Rubik
+  License: SIL Open Font License 1.1
+  Text: public/licenses/OFL-Rubik.txt
+
+Inter
+  License: SIL Open Font License 1.1
+  Text: public/licenses/OFL-Inter.txt

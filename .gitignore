@@ -1,8 +1,11 @@
 node_modules
 dist
-public/models
-public/wasm
-public/diar
-public/ort
 *.log
 .DS_Store
+.cache
+npm-cache
+vendor/npm-cache
+
+# Whole weight files are rebuilt from the committed .partN pieces.
+public/diar/model_quantized.onnx_data
+public/diar/model_q4.onnx_data

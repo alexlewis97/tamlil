@@ -12,7 +12,7 @@ import {
   type Word,
 } from "./captions";
 import { downloadBlob, downloadText, wavBlob } from "./engine/audio";
-import { diarize, pushLiveDiarization, startLiveDiarization, stopLiveDiarization } from "./engine/diarize";
+import { diarize, disposeDiarization, pushLiveDiarization, startLiveDiarization, stopLiveDiarization } from "./engine/diarize";
 import { decodeAudio, packFor, speechOnly, TinySession } from "./engine/session";
 import { Logo } from "./Logo";
 
@@ -24,7 +24,6 @@ const LANG_LABEL: Record<string, { he: string; en: string }> = {
 };
 
 const SPEAKER_COLORS = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)", "var(--s5)", "var(--s6)", "var(--s7)", "var(--s8)"];
-const SPEAKER_HEX = ["#3c5878", "#8d4b3e", "#3d6b58", "#654978", "#8a6234", "#2d5c62", "#7a3d4c", "#3d4c70"];
 
 type Metrics = {
   mode?: string;
@@ -136,11 +135,14 @@ export default function App() {
   const wordsRef = useRef<Word[]>([]);
   const lastPcm = useRef<Float32Array | null>(null);
   const resultRef = useRef<HTMLElement | null>(null);
+  const liveEndRef = useRef<HTMLDivElement | null>(null);
   const jobStarted = useRef(0);
   const recStarted = useRef(0);
   const asrProgress = useRef(0);
   const diarProgress = useRef(0);
   const liveReady = useRef(false);
+  const liveStarted = useRef(false);
+  const liveGen = useRef(0);
   const liveQueue = useRef<Float32Array[]>([]);
   const liveSegments = useRef<SpeakerSegment[]>([]);
 
@@ -161,10 +163,24 @@ export default function App() {
   }, [diarOn]);
 
   useEffect(() => {
+    const release = () => {
+      session.current.dispose();
+      disposeDiarization();
+    };
+    window.addEventListener("pagehide", release);
+    return () => window.removeEventListener("pagehide", release);
+  }, []);
+
+  useEffect(() => {
     if (!recording) return;
     const id = window.setInterval(() => setElapsed((performance.now() - recStarted.current) / 1000), 250);
     return () => window.clearInterval(id);
   }, [recording]);
+
+  useEffect(() => {
+    if (!recording && !busy) return;
+    liveEndRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+  }, [words, recording, busy]);
 
   useEffect(() => {
     if (!recording) return;
@@ -186,18 +202,18 @@ export default function App() {
         if (ctx) {
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.clearRect(0, 0, width, height);
-          const bars = 36;
-          const gap = 3;
+          const bars = 28;
+          const gap = 2;
           const barW = (width - gap * (bars - 1)) / bars;
           const ink = getComputedStyle(document.documentElement).getPropertyValue("--ink").trim() || "#141413";
           ctx.fillStyle = ink;
           for (let i = 0; i < bars; i++) {
             const sample = data[Math.floor((i / bars) * data.length)] || 128;
-            const amp = Math.min(1, Math.max(0.12, (Math.abs(sample - 128) / 128) * 2.4));
-            const h = Math.max(8, amp * height);
+            const amp = Math.min(1, Math.max(0.18, (Math.abs(sample - 128) / 128) * 2.4));
+            const h = Math.max(4, amp * height);
             const x = i * (barW + gap);
             const y = (height - h) / 2;
-            ctx.globalAlpha = 0.35 + amp * 0.65;
+            ctx.globalAlpha = 0.4 + amp * 0.6;
             ctx.beginPath();
             ctx.roundRect(x, y, barW, h, 99);
             ctx.fill();
@@ -275,13 +291,17 @@ export default function App() {
       cancelled = true;
       off();
     };
+    // Boot once. Progress helpers close over the latest diarization flag through refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const stableWords = useMemo(() => words.filter((w) => !(w as Word & { partial?: boolean }).partial), [words]);
   const cues = useMemo(() => buildSubtitleCues(stableWords), [stableWords]);
   const speakers = useMemo(() => [...new Set(stableWords.map((w) => w.speaker).filter((n): n is number => n !== undefined))], [stableWords]);
   const turns = useMemo(() => speakerTurns(words), [words]);
-  wordsRef.current = words;
+  useEffect(() => {
+    wordsRef.current = words;
+  }, [words]);
 
   function flash(text: string) {
     setToast(text);
@@ -433,22 +453,21 @@ export default function App() {
       }
       const pcm = chunks.length ? concatPcm(chunks) : null;
       lastPcm.current = pcm;
-      setDiarPending(Boolean(diarOn && pcm));
-      if (diarOn && pcm) setStatus(`${t.statusDiarize}…`);
-      let liveInferMs = 0;
-      if (diarOn && pcm) {
-        try {
-          const liveDone = await stopLiveDiarization();
-          liveInferMs = liveDone.inferMs;
-          if (liveDone.segments.length) applySegments(liveDone.segments);
-        } catch (err) {
-          setDiarError(`${t.diarizeError}: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-      await stopped;
-      liveOpen.current = false;
+      const hadLive = liveStarted.current;
+      liveGen.current += 1;
+      liveStarted.current = false;
       liveReady.current = false;
       liveQueue.current = [];
+      setDiarPending(Boolean(diarOn && pcm));
+      if (diarOn && pcm) setStatus(`${t.statusDiarize}…`);
+      const liveStop = hadLive
+        ? stopLiveDiarization().then((done) => done.inferMs).catch((err) => {
+          setDiarError(`${t.diarizeError}: ${err instanceof Error ? err.message : String(err)}`);
+          return 0;
+        })
+        : Promise.resolve(0);
+      await stopped;
+      liveOpen.current = false;
       if (diarOn && pcm) {
         setRefining(true);
         setStatus(t.refining);
@@ -463,8 +482,8 @@ export default function App() {
           setDiarError("");
           setDiarPending(false);
           setRefining(false);
+          publishMetrics({ liveDiarInferMs: await liveStop, diarInitMs: separated.initMs, diarInferMs: separated.inferMs });
           setStatus(t.statusDone);
-          publishMetrics({ liveDiarInferMs: liveInferMs, diarInitMs: separated.initMs, diarInferMs: separated.inferMs });
           requestAnimationFrame(() => resultRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
         } catch (err) {
           setDiarError(`${t.diarizeError}: ${err instanceof Error ? err.message : String(err)}`);
@@ -473,6 +492,7 @@ export default function App() {
           setStatus(t.diarizeError);
         }
       } else {
+        await liveStop;
         setDiarPending(false);
         setStatus(t.statusDone);
       }
@@ -492,20 +512,28 @@ export default function App() {
     liveSegments.current = [];
     liveQueue.current = [];
     liveReady.current = false;
+    liveStarted.current = diarOn;
+    const generation = ++liveGen.current;
     try {
       const chosen = auto ? "he" : lang;
       const pack = packFor(chosen);
       if (!pack) throw new Error(t.packMissing);
       await session.current.loadPack(pack);
       const liveStart = diarOn
-        ? startLiveDiarization((segments) => applySegments(segments)).then((info) => {
+        ? startLiveDiarization((segments) => {
+          if (liveGen.current === generation) applySegments(segments);
+        }).then((info) => {
+          if (liveGen.current !== generation) return;
           liveReady.current = true;
           publishMetrics({ liveDiarInitMs: info.initMs });
           const queued = liveQueue.current;
           liveQueue.current = [];
           for (const chunk of queued) pushLiveDiarization(chunk);
         }).catch((err) => {
-          setDiarError(`${t.diarizeError}: ${err instanceof Error ? err.message : String(err)}`);
+          if (liveGen.current === generation) {
+            liveStarted.current = false;
+            setDiarError(`${t.diarizeError}: ${err instanceof Error ? err.message : String(err)}`);
+          }
         })
         : Promise.resolve();
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
@@ -592,7 +620,7 @@ export default function App() {
 
   return (
     <div
-      className={`app${mediaUrl && !recording ? " has-player" : ""}${dragging ? " drop-armed" : ""}`}
+      className={`app${mediaUrl && !recording ? " has-player" : ""}${recording ? " is-recording" : ""}${dragging ? " drop-armed" : ""}`}
       onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
       onDragLeave={() => setDragging(false)}
       onDrop={(e) => {
@@ -638,7 +666,7 @@ export default function App() {
 
       {showHero && (
         <section className="hero">
-          <Logo size={156} animated title={t.brand} />
+          <Logo size={88} animated title={t.brand} />
           <p className="hero-line drop-title" data-testid="hero-line">{t.hero}</p>
           <div className="mic-wrap">
             <span className="mic-ring" />
@@ -654,34 +682,14 @@ export default function App() {
         </section>
       )}
 
-      {recording && (
-        <section className="stage">
-          <div className="rec-head">
-            <canvas ref={waveRef} className="wave" aria-label={t.level} />
-            <div className="timer">{clock(elapsed)}</div>
-            <button type="button" className="stop" data-testid="record" aria-label={t.stop} onClick={() => void toggleRecord()}><i /></button>
-          </div>
-        </section>
-      )}
-
       {showProcessing && (
-        <section className="stage">
-          <div className="proc-head">
-            <p className="stage-name">{stage}</p>
-            <div className="progress-wrap">
-              <div className="bar-track" data-testid="progress"><span style={{ width: `${Math.round(progress * 100)}%` }} /></div>
-              <div className="progress-meta">
-                <span>{Math.round(progress * 100)}%</span>
-                {eta !== null && <span>{formatRemain(eta)} {t.remaining}</span>}
-              </div>
-            </div>
-            <div className="steps">
-              <span className={diarPending && progress >= 0.62 ? "" : "on"}>{t.statusTranscribe}</span>
-              {diarOn && <span className={diarPending && progress >= 0.62 ? "on" : ""}>{t.statusDiarize}</span>}
-            </div>
+        <div className="job-strip">
+          <div className="job-strip-top">
+            <span>{stage}</span>
+            <span>{Math.round(progress * 100)}%{eta !== null ? ` · ${formatRemain(eta)} ${t.remaining}` : ""}</span>
           </div>
-          {showSpeakerLine && <p className="speaker-summary" data-testid="speaker-count">{countLabel}</p>}
-        </section>
+          <div className="bar-track" data-testid="progress"><span style={{ width: `${Math.round(progress * 100)}%` }} /></div>
+        </div>
       )}
 
       <div className="status-sr" data-testid="status">{status}</div>
@@ -715,7 +723,7 @@ export default function App() {
           )}
           {tab === "transcript" || recording || showProcessing ? (
             <div className="transcript" data-testid="transcript" dir={transcriptDir}>
-              {words.length === 0 && !recording && <span className="empty">{t.empty}</span>}
+              {words.length === 0 && <span className="empty">{recording ? t.listening : t.empty}</span>}
               {turns.map((turn, turnIndex) => {
                 const start = turn.items.find((item) => item.word.text !== "\n" && item.word.text !== "\n\n")?.word.start || 0;
                 const color = turn.speaker !== undefined ? speakerColor(turn.speaker) : undefined;
@@ -756,6 +764,7 @@ export default function App() {
                   </div>
                 );
               })}
+              <div ref={liveEndRef} />
             </div>
           ) : (
             <div className="cues" data-testid="cues">
@@ -769,6 +778,16 @@ export default function App() {
             </div>
           )}
         </section>
+      )}
+
+      {recording && (
+        <div className="rec-bar">
+          <div className="rec-bar-inner">
+            <canvas ref={waveRef} className="wave" aria-label={t.level} />
+            <div className="timer">{clock(elapsed)}</div>
+            <button type="button" className="stop" data-testid="record" aria-label={t.stop} onClick={() => void toggleRecord()}><i /></button>
+          </div>
+        </div>
       )}
 
       {mediaUrl && !recording && (
@@ -809,12 +828,7 @@ export default function App() {
         </div>
       )}
 
-      {!showHero && !recording && (
-        <footer className="foot">
-          <button type="button" className="link" onClick={() => setAbout(true)}>{t.about}</button>
-        </footer>
-      )}
-      {showHero && (
+      {!recording && (
         <footer className="foot">
           <button type="button" className="link" onClick={() => setAbout(true)}>{t.about}</button>
         </footer>
@@ -911,8 +925,8 @@ export default function App() {
             <div className="sheet-handle" />
             <h2>{t.about}</h2>
             <p>{t.aboutBody}</p>
-            <p><a href="/licenses/Apache-2.0.txt">{t.licenseTiny}</a></p>
-            <p><a href="/licenses/OpenMDW-1.1.txt">{t.licenseDiar}</a> · <a href="/licenses/MIT-nemotron-diarization-web.txt">MIT</a></p>
+            <p><a href="/licenses/Apache-2.0.txt">{t.licenseTiny}</a> · <a href="/licenses/MIT-silero-vad.txt">{t.licenseVad}</a></p>
+            <p><a href="/licenses/OpenMDW-1.1.txt">{t.licenseDiar}</a> · <a href="/licenses/MIT-nemotron-diarization-web.txt">MIT</a> · <a href="/licenses/MIT-onnxruntime.txt">{t.licenseRuntime}</a></p>
             <button type="button" className="mic" style={{ width: "auto", height: 44, borderRadius: 999, padding: "0 18px", marginTop: 8 }} onClick={() => setAbout(false)}>{t.close}</button>
           </div>
         </div>

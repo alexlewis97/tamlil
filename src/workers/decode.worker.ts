@@ -20,8 +20,8 @@ self.onmessage = async (ev: MessageEvent<{ id: number; buffer: ArrayBuffer }>) =
   const { id, buffer } = ev.data;
   try {
     const result = await decodeTo16k(buffer);
-    (self as unknown as Worker).postMessage({ id, ...result, duration: result.pcm.length / 16000 }, [result.pcm.buffer]);
+    self.postMessage({ id, ...result, duration: result.pcm.length / 16000 }, [result.pcm.buffer]);
   } catch (err) {
-    (self as unknown as Worker).postMessage({ id, error: err instanceof Error ? err.message : String(err) });
+    self.postMessage({ id, error: err instanceof Error ? err.message : String(err) });
   }
 };

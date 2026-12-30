@@ -1,4 +1,4 @@
-const CACHE = "hakaldan-shell-v4";
+const CACHE = "hakaldan-shell-v5";
 const SHELL = "hakaldan-shell-";
 
 self.addEventListener("install", (event) => {

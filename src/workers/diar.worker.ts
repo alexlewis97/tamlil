@@ -7,7 +7,7 @@ import type { StreamingMode } from "../diar/modelConfig";
 
 ort.env.wasm.wasmPaths = "/ort/";
 const cores = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 1 : 1;
-ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(2, cores)) : 1;
+ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(3, cores)) : 1;
 
 type Engine = {
   diarizer: StreamingDiarizer;
@@ -16,10 +16,14 @@ type Engine = {
 
 let offline: Engine | null = null;
 let live: Engine | null = null;
-let liveParts: Float32Array[] = [];
+let liveProbabilities = new Float32Array(0);
 let liveFrames = 0;
 let liveSpeakers = 8;
 let liveInferMs = 0;
+let liveActive = false;
+let liveEpoch = 0;
+let livePending: Float32Array[] = [];
+let livePump = Promise.resolve();
 let chain = Promise.resolve();
 
 async function loadConfig(): Promise<CheckpointConfig> {
@@ -89,14 +93,8 @@ async function ensureLive(): Promise<Engine> {
 }
 
 function liveSegments() {
-  const probabilities = new Float32Array(liveFrames * liveSpeakers);
-  let cursor = 0;
-  for (const part of liveParts) {
-    probabilities.set(part, cursor);
-    cursor += part.length;
-  }
   const frameDurationSeconds = live?.diarizer.frameDurationSeconds || 0.01;
-  return extractSegments(probabilities, liveSpeakers, {
+  return extractSegments(liveProbabilities, liveSpeakers, {
     threshold: 0.5,
     frameDurationSeconds,
     minDurationSeconds: 0.25,
@@ -105,9 +103,59 @@ function liveSegments() {
 
 function takeLiveFrames(probabilities: Float32Array, numFrames: number, numSpeakers: number) {
   if (!numFrames) return;
-  liveParts.push(probabilities);
+  const next = new Float32Array(liveProbabilities.length + probabilities.length);
+  next.set(liveProbabilities, 0);
+  next.set(probabilities, liveProbabilities.length);
+  liveProbabilities = next;
   liveFrames += numFrames;
   liveSpeakers = numSpeakers;
+}
+
+const LIVE_SLICE = 16000;
+
+function takePending(limit = LIVE_SLICE): Float32Array | null {
+  if (!livePending.length) return null;
+  const available = livePending.reduce((sum, part) => sum + part.length, 0);
+  const total = Math.min(limit, available);
+  const pcm = new Float32Array(total);
+  let offset = 0;
+  while (offset < total && livePending.length) {
+    const part = livePending[0];
+    const need = total - offset;
+    if (part.length <= need) {
+      pcm.set(part, offset);
+      offset += part.length;
+      livePending.shift();
+    } else {
+      pcm.set(part.subarray(0, need), offset);
+      livePending[0] = part.subarray(need);
+      offset += need;
+    }
+  }
+  return pcm;
+}
+
+async function pumpLive(epoch: number) {
+  while (liveActive && epoch === liveEpoch) {
+    const pcm = takePending();
+    if (!pcm || !live) return;
+    const t0 = performance.now();
+    const out = await live.diarizer.push(pcm, () => liveActive && epoch === liveEpoch);
+    const inferMs = performance.now() - t0;
+    liveInferMs += inferMs;
+    if (!liveActive || epoch !== liveEpoch || !live) return;
+    takeLiveFrames(out.probabilities, out.numFrames, out.numSpeakers);
+    if (out.numFrames) {
+      self.postMessage({
+        type: "live-segments",
+        segments: liveSegments(),
+        frames: liveFrames,
+        inferMs,
+        audioSec: liveFrames * live.diarizer.frameDurationSeconds,
+      });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
 }
 
 async function releaseLive() {
@@ -122,13 +170,19 @@ async function handle(msg: { type: string; id?: number; pcm?: Float32Array }) {
     return;
   }
   if (msg.type === "live-start") {
+    liveActive = false;
+    livePending = [];
+    liveEpoch += 1;
+    await livePump;
+    await releaseLive();
     const engine = await ensureLive();
     engine.diarizer.reset();
-    liveParts = [];
+    liveProbabilities = new Float32Array(0);
     liveFrames = 0;
     liveSpeakers = engine.diarizer.numSpeakers;
     liveInferMs = 0;
-    (self as unknown as Worker).postMessage({
+    liveActive = true;
+    self.postMessage({
       type: "live-ready",
       id: msg.id,
       initMs: engine.initMs,
@@ -136,35 +190,15 @@ async function handle(msg: { type: string; id?: number; pcm?: Float32Array }) {
     });
     return;
   }
-  if (msg.type === "live-audio" && msg.pcm) {
-    const engine = await ensureLive();
-    const t0 = performance.now();
-    const out = await engine.diarizer.push(msg.pcm);
-    const inferMs = performance.now() - t0;
-    liveInferMs += inferMs;
-    takeLiveFrames(out.probabilities, out.numFrames, out.numSpeakers);
-    if (out.numFrames) {
-      (self as unknown as Worker).postMessage({
-        type: "live-segments",
-        id: msg.id,
-        segments: liveSegments(),
-        frames: liveFrames,
-        inferMs,
-        audioSec: liveFrames * engine.diarizer.frameDurationSeconds,
-      });
-    }
-    return;
-  }
   if (msg.type === "live-stop") {
-    const engine = live;
-    if (engine) {
-      const tail = await engine.diarizer.flush();
-      takeLiveFrames(tail.probabilities, tail.numFrames, tail.numSpeakers);
-    }
-    const segments = engine ? liveSegments() : [];
+    liveActive = false;
+    livePending = [];
+    liveEpoch += 1;
+    await livePump;
+    const segments = live ? liveSegments() : [];
     const inferMs = liveInferMs;
     await releaseLive();
-    (self as unknown as Worker).postMessage({ type: "live-done", id: msg.id, segments, inferMs, frames: liveFrames });
+    self.postMessage({ type: "live-done", id: msg.id, segments, inferMs, frames: liveFrames });
     return;
   }
   if (msg.type === "diarize" && msg.pcm) {
@@ -185,7 +219,7 @@ async function handle(msg: { type: string; id?: number; pcm?: Float32Array }) {
         frames += out.numFrames;
         speakers = out.numSpeakers;
       }
-      (self as unknown as Worker).postMessage({
+      self.postMessage({
         type: "progress",
         id: msg.id,
         done: Math.min(1, (off + chunk.length) / msg.pcm.length),
@@ -209,13 +243,23 @@ async function handle(msg: { type: string; id?: number; pcm?: Float32Array }) {
       minDurationSeconds: 0.25,
     });
     const inferMs = performance.now() - t0;
-    (self as unknown as Worker).postMessage({ type: "done", id: msg.id, segments, inferMs, initMs, frames }, []);
+    self.postMessage({ type: "done", id: msg.id, segments, inferMs, initMs, frames });
   }
 }
 
 self.onmessage = (ev: MessageEvent<{ type: string; id?: number; pcm?: Float32Array }>) => {
   const msg = ev.data;
+  if (msg.type === "live-audio" && msg.pcm) {
+    if (liveActive) {
+      livePending.push(msg.pcm);
+      const epoch = liveEpoch;
+      livePump = livePump.then(() => pumpLive(epoch)).catch((err) => {
+        self.postMessage({ type: "error", text: err instanceof Error ? err.message : String(err) });
+      });
+    }
+    return;
+  }
   chain = chain.then(() => handle(msg)).catch((err) => {
-    (self as unknown as Worker).postMessage({ type: "error", id: msg.id, text: err instanceof Error ? err.message : String(err) });
+    self.postMessage({ type: "error", id: msg.id, text: err instanceof Error ? err.message : String(err) });
   });
 };

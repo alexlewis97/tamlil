@@ -20,6 +20,7 @@ const he = {
   transcript: "תמלול",
   subtitles: "כתוביות",
   empty: "התמלול יופיע כאן.",
+  listening: "מקשיב…",
   emptyCues: "הכתוביות יופיעו כאן.",
   srt: "SRT",
   vtt: "VTT",
@@ -63,9 +64,10 @@ const he = {
   themeLight: "בהיר",
   themeDark: "כהה",
   aboutBody: "התמלול רץ במכשיר. שום אודיו לא נשלח לשרת.",
-  licenseTiny: "TinyASR ו-Silero VAD",
+  licenseTiny: "TinyASR",
   licenseDiar: "Nemotron diarization",
   licenseRuntime: "ONNX Runtime",
+  licenseVad: "Silero VAD",
 };
 
 const en: typeof he = {
@@ -88,6 +90,7 @@ const en: typeof he = {
   transcript: "Transcript",
   subtitles: "Subtitles",
   empty: "The transcript will appear here.",
+  listening: "Listening…",
   emptyCues: "Subtitles will appear here.",
   srt: "SRT",
   vtt: "VTT",
@@ -131,9 +134,10 @@ const en: typeof he = {
   themeLight: "Light",
   themeDark: "Dark",
   aboutBody: "Transcription runs on this device. No audio is uploaded.",
-  licenseTiny: "TinyASR and Silero VAD",
+  licenseTiny: "TinyASR",
   licenseDiar: "Nemotron diarization",
   licenseRuntime: "ONNX Runtime",
+  licenseVad: "Silero VAD",
 };
 
 export const STRINGS = { he, en };

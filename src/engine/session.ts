@@ -237,6 +237,20 @@ export class TinySession {
     this.worker!.postMessage({ type: "replay", file, lang, chunks, finish });
   }
 
+  dispose() {
+    this.generation += 1;
+    for (const worker of this.pool) worker.terminate();
+    this.pool = [];
+    this.worker = null;
+    this.lid?.terminate();
+    this.lid = null;
+    this.lidWait.clear();
+    this.jobs.clear();
+    this.workerLoaded.clear();
+    this.listeners.clear();
+    this.ready = false;
+  }
+
   detect(pcm: Float32Array): Promise<{ lang: string; p: number } | null> {
     if (!this.lid || !this.lidLangs.length) return Promise.resolve(null);
     const id = ++this.lidSeq;

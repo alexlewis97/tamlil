@@ -1,19 +1,21 @@
 #!/usr/bin/env node
 /**
- * Vendor TinyASR WASM, language packs, and the Nemotron diarization ONNX files
- * into public/ so the built site serves them from its own origin.
+ * Prepare the vendored runtime files.
  *
- * Default packs: Hebrew, and English/Russian/Ukrainian (one shared pack).
- * Pass --all to also fetch every other TinyASR language pack (~1.3 GB).
- * That full set is larger than Vercel's CLI upload limits, so the default
- * build stays deployable.
+ * Default: join split weight files and copy the ONNX Runtime WASM from the
+ * installed npm package. This path is fully offline.
+ *
+ * Pass --download to refresh models from their upstream hosts. That is only
+ * for maintainers updating the vendored copies.
  */
-import { createWriteStream, existsSync, mkdirSync, copyFileSync, statSync, readdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, createWriteStream } from "node:fs";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const download = process.argv.includes("--download");
 const all = process.argv.includes("--all");
 
 const TINYASR_MODELS = [
@@ -49,11 +51,7 @@ function ensure(dir) {
   mkdirSync(dir, { recursive: true });
 }
 
-async function download(url, dest) {
-  if (existsSync(dest) && statSync(dest).size > 0) {
-    console.log("have", dest.replace(root + "/", ""));
-    return;
-  }
+async function downloadTo(url, dest) {
   ensure(dirname(dest));
   console.log("get", url);
   const res = await fetch(url, { redirect: "follow" });
@@ -62,55 +60,47 @@ async function download(url, dest) {
   console.log("saved", dest.replace(root + "/", ""), statSync(dest).size);
 }
 
-function copyLocal(src, dest) {
-  if (!existsSync(src)) return false;
-  ensure(dirname(dest));
-  if (existsSync(dest) && statSync(dest).size === statSync(src).size) return true;
-  copyFileSync(src, dest);
-  console.log("copy", dest.replace(root + "/", ""));
-  return true;
-}
-
-async function main() {
-  const modelsDir = join(root, "public/models");
-  const wasmDir = join(root, "public/wasm");
-  const diarDir = join(root, "public/diar");
-  const ortDir = join(root, "public/ort");
-  ensure(modelsDir);
-  ensure(wasmDir);
-  ensure(diarDir);
-  ensure(ortDir);
-
-  const packs = all ? [...TINYASR_MODELS, ...ALL_PACKS] : TINYASR_MODELS;
-  for (const name of packs) {
-    const dest = join(modelsDir, name);
-    const local = join("/tmp/tinyasr-src/models", name);
-    if (!copyLocal(local, dest)) {
-      await download(`https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/${name}`, dest);
-    }
-  }
-
-  for (const name of WASM) {
-    const dest = join(wasmDir, name);
-    const local = join("/tmp/tinyasr-src/web", name);
-    if (!copyLocal(local, dest)) {
-      await download(`https://github.com/dkaraush/tinyasr/raw/main/web/${name}`, dest);
-    }
-  }
-
-  for (const [name, url] of DIAR) {
-    const dest = join(diarDir, name);
-    const local = join("/tmp/assets-dl", name);
-    if (!copyLocal(local, dest)) await download(url, dest);
-  }
-
+function copyOrt() {
   const ortDist = join(root, "node_modules/onnxruntime-web/dist");
+  const ortDir = join(root, "public/ort");
+  ensure(ortDir);
+  if (!existsSync(ortDist)) {
+    if (existsSync(join(ortDir, "ort-wasm-simd-threaded.jsep.wasm"))) return;
+    throw new Error("onnxruntime-web is not installed, and public/ort is missing");
+  }
   for (const name of readdirSync(ortDist)) {
     if (name === "ort-wasm-simd-threaded.jsep.mjs" || name === "ort-wasm-simd-threaded.jsep.wasm") {
       copyFileSync(join(ortDist, name), join(ortDir, name));
     }
   }
-  console.log("assets ready");
+}
+
+async function main() {
+  spawnSync(process.execPath, [join(root, "scripts/join-assets.mjs")], { stdio: "inherit" });
+  copyOrt();
+
+  if (download) {
+    const modelsDir = join(root, "public/models");
+    const wasmDir = join(root, "public/wasm");
+    const diarDir = join(root, "public/diar");
+    ensure(modelsDir);
+    ensure(wasmDir);
+    ensure(diarDir);
+    const packs = all ? [...TINYASR_MODELS, ...ALL_PACKS] : TINYASR_MODELS;
+    for (const name of packs) {
+      await downloadTo(`https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/${name}`, join(modelsDir, name));
+    }
+    for (const name of WASM) {
+      await downloadTo(`https://github.com/dkaraush/tinyasr/raw/main/web/${name}`, join(wasmDir, name));
+    }
+    for (const [name, url] of DIAR) {
+      await downloadTo(url, join(diarDir, name));
+    }
+    spawnSync(process.execPath, [join(root, "scripts/split-weights.mjs")], { stdio: "inherit" });
+  }
+
+  const check = spawnSync(process.execPath, [join(root, "scripts/check-assets.mjs")], { stdio: "inherit" });
+  if (check.status) process.exit(check.status ?? 1);
 }
 
 main().catch((err) => {

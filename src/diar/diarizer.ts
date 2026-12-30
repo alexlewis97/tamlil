@@ -175,13 +175,15 @@ export class StreamingDiarizer {
    * Appends 16 kHz mono `samples` and runs every chunk that is now complete. Returns the frames
    * emitted by this call, which is empty until enough audio has accumulated.
    */
-  async push(samples: Float32Array): Promise<DiarizationFrames> {
+  async push(samples: Float32Array, shouldContinue?: () => boolean): Promise<DiarizationFrames> {
     this.append(samples);
 
     const steps: Matrix[] = [];
     while (this.hasCompleteChunk()) {
+      if (shouldContinue && !shouldContinue()) break;
       steps.push(await this.runChunk(this.takeChunk(), this.isFirstChunk, this.chunkRightContext));
       this.advance();
+      if (shouldContinue) await new Promise((resolve) => setTimeout(resolve, 0));
     }
     return this.collect(steps);
   }
