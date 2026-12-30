@@ -1,0 +1,8 @@
+node_modules
+dist
+public/models
+public/wasm
+public/diar
+public/ort
+*.log
+.DS_Store
