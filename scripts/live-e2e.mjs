@@ -27,7 +27,7 @@ const t0 = Date.now();
 await page.goto(base, { waitUntil: "networkidle0", timeout: 120000 });
 await page.waitForFunction(() => /מוכן|Ready/.test(document.querySelector("[data-testid=status]")?.textContent || ""), { timeout: 120000 });
 console.log("boot_ms", Date.now() - t0);
-console.log("mode", await page.$eval(".eyebrow", (el) => el.textContent));
+console.log("diar_default", await page.$eval("[data-testid=diarize]", (el) => el.checked));
 
 async function pick(lang, diarize) {
   await page.evaluate((lang, diarize) => {

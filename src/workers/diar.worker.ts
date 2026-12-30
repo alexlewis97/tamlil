@@ -5,7 +5,8 @@ import { extractSegments } from "../diar/segments";
 import type { CheckpointConfig } from "../diar/modelConfig";
 
 ort.env.wasm.wasmPaths = "/ort/";
-ort.env.wasm.numThreads = 1;
+const cores = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 1 : 1;
+ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(2, cores)) : 1;
 
 let diarizer: StreamingDiarizer | null = null;
 let lastInitMs = 0;
@@ -57,7 +58,13 @@ async function ensure(): Promise<StreamingDiarizer> {
     externalDataName: "model_quantized.onnx_data",
     externalData: new Uint8Array(data),
   };
-  diarizer = await StreamingDiarizer.create(source, { executionProvider: "wasm", streamingMode: "offline" });
+  try {
+    diarizer = await StreamingDiarizer.create(source, { executionProvider: "wasm", streamingMode: "offline" });
+  } catch (err) {
+    if (ort.env.wasm.numThreads === 1) throw err;
+    ort.env.wasm.numThreads = 1;
+    diarizer = await StreamingDiarizer.create(source, { executionProvider: "wasm", streamingMode: "offline" });
+  }
   lastInitMs = performance.now() - t0;
   (self as unknown as Worker).postMessage({ type: "ready", initMs: lastInitMs });
   return diarizer;

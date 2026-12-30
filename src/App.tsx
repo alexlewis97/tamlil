@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { STRINGS, type UiLang } from "./i18n";
-import { LANGUAGES } from "./languages";
 import {
   assignSpeakers,
   buildSubtitleCues,
@@ -8,9 +7,10 @@ import {
   generatePlainText,
   generateSRT,
   generateVTT,
+  speakerTurns,
   type Word,
 } from "./captions";
-import { clearModelCache, downloadBlob, downloadText, wavBlob } from "./engine/audio";
+import { downloadBlob, downloadText, wavBlob } from "./engine/audio";
 import { diarize } from "./engine/diarize";
 import { decodeAudio, packFor, speechOnly, TinySession } from "./engine/session";
 
@@ -26,12 +26,18 @@ const SPEAKER_COLORS = ["#1d4e89", "#9a3412", "#166534", "#6b21a8", "#0f766e", "
 type Metrics = {
   mode?: string;
   bootMs?: number;
+  decodeMs?: number;
+  resampleMs?: number;
+  detectMs?: number;
   packMs?: number;
   inferMs?: number;
   audioSec?: number;
   rtf?: number;
+  workers?: number;
   diarInitMs?: number;
   diarInferMs?: number;
+  renderMs?: number;
+  wallMs?: number;
 };
 
 function publishMetrics(patch: Metrics) {
@@ -44,6 +50,27 @@ function savedLang(): UiLang {
   return v === "en" ? "en" : "he";
 }
 
+function savedDiar(): boolean {
+  return localStorage.getItem("tamlil.diar") !== "0";
+}
+
+function formatRemain(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+function concatPcm(chunks: Float32Array[]): Float32Array {
+  const pcm = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    pcm.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return pcm;
+}
+
 export default function App() {
   const [ui, setUi] = useState<UiLang>(savedLang);
   const [theme, setTheme] = useState(() => document.documentElement.dataset.theme || "light");
@@ -51,11 +78,11 @@ export default function App() {
   const session = useRef(new TinySession());
   const [status, setStatus] = useState(t.statusBoot);
   const [progress, setProgress] = useState(0);
+  const [eta, setEta] = useState<number | null>(null);
   const [busy, setBusy] = useState(true);
-  const [mode, setMode] = useState("");
   const [auto, setAuto] = useState(true);
   const [lang, setLang] = useState("he");
-  const [diarOn, setDiarOn] = useState(false);
+  const [diarOn, setDiarOn] = useState(savedDiar);
   const [words, setWords] = useState<Word[]>([]);
   const [tab, setTab] = useState<"transcript" | "subtitles">("transcript");
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
@@ -65,13 +92,21 @@ export default function App() {
   const [level, setLevel] = useState(0);
   const [recChunks, setRecChunks] = useState<Float32Array[]>([]);
   const [names, setNames] = useState<Record<number, string>>({});
-  const [query, setQuery] = useState("");
-  const [view, setView] = useState<"home" | "langs" | "about">("home");
+  const [about, setAbout] = useState(false);
   const [toast, setToast] = useState("");
+  const [diarError, setDiarError] = useState("");
+  const [speakerCount, setSpeakerCount] = useState<number | null>(null);
   const mediaRef = useRef<HTMLVideoElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const liveRef = useRef<{ stream: MediaStream; ctx: AudioContext; chunks: Float32Array[] } | null>(null);
   const sourceName = useRef("tamlil");
+  const liveOpen = useRef(false);
+  const wordsRef = useRef<Word[]>([]);
+  const lastPcm = useRef<Float32Array | null>(null);
+  const resultRef = useRef<HTMLElement | null>(null);
+  const jobStarted = useRef(0);
+  const asrProgress = useRef(0);
+  const diarProgress = useRef(0);
 
   useEffect(() => {
     document.documentElement.lang = ui;
@@ -85,10 +120,30 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
+    localStorage.setItem("tamlil.diar", diarOn ? "1" : "0");
+  }, [diarOn]);
+
+  function noteProgress(next: number) {
+    const clamped = Math.max(0, Math.min(1, next));
+    setProgress(clamped);
+    const elapsed = (performance.now() - jobStarted.current) / 1000;
+    if (clamped > 0.04 && elapsed > 0.4) setEta(elapsed * (1 - clamped) / clamped);
+    else setEta(null);
+  }
+
+  function combinedProgress() {
+    if (!diarOn) return asrProgress.current;
+    return asrProgress.current * 0.62 + diarProgress.current * 0.38;
+  }
+
+  useEffect(() => {
     let cancelled = false;
     const s = session.current;
     const off = s.on((m) => {
-      if (m.type === "events") {
+      if (m.type === "transcript") {
+        setWords(m.words as Word[]);
+      }
+      if (m.type === "events" && liveOpen.current) {
         setWords((prev) => {
           let next = m.reset ? [] : prev.slice();
           for (const e of m.ev as { type: string; words?: Word[]; open?: Word[]; tail?: Word[] }[]) {
@@ -101,13 +156,15 @@ export default function App() {
           return next;
         });
       }
-      if (m.type === "ui-progress") setProgress(Number(m.done) || 0);
+      if (m.type === "ui-progress") {
+        asrProgress.current = Number(m.done) || 0;
+        noteProgress(combinedProgress());
+      }
     });
     const bootStarted = performance.now();
     s.boot()
       .then(() => {
         if (cancelled) return;
-        setMode(s.mode);
         publishMetrics({ mode: s.mode, bootMs: performance.now() - bootStarted });
         setBusy(false);
         setStatus(STRINGS[savedLang()].statusReady);
@@ -121,12 +178,19 @@ export default function App() {
     };
   }, []);
 
-  const cues = useMemo(() => buildSubtitleCues(words.filter((w) => !(w as Word & { partial?: boolean }).partial)), [words]);
-  const speakers = useMemo(() => [...new Set(words.map((w) => w.speaker).filter((n): n is number => n !== undefined))], [words]);
+  const stableWords = useMemo(() => words.filter((w) => !(w as Word & { partial?: boolean }).partial), [words]);
+  const cues = useMemo(() => buildSubtitleCues(stableWords), [stableWords]);
+  const speakers = useMemo(() => [...new Set(stableWords.map((w) => w.speaker).filter((n): n is number => n !== undefined))], [stableWords]);
+  const turns = useMemo(() => speakerTurns(words), [words]);
+  wordsRef.current = words;
 
   function flash(text: string) {
     setToast(text);
     setTimeout(() => setToast(""), 1600);
+  }
+
+  function speakerName(id: number) {
+    return names[id] ?? `${t.speaker} ${id + 1}`;
   }
 
   async function runFile(file: File) {
@@ -134,21 +198,32 @@ export default function App() {
     setBusy(true);
     setWords([]);
     setProgress(0);
+    setEta(null);
     setNames({});
+    setDiarError("");
+    setSpeakerCount(null);
+    asrProgress.current = 0;
+    diarProgress.current = 0;
+    jobStarted.current = performance.now();
     sourceName.current = file.name.replace(/\.[^.]+$/, "") || "tamlil";
     if (mediaUrl) URL.revokeObjectURL(mediaUrl);
     const url = URL.createObjectURL(file);
     setMediaUrl(url);
     setMediaKind(file.type.startsWith("video") ? "video" : "audio");
+    const wall0 = performance.now();
     try {
       setStatus(t.statusDecode);
-      const pcm = await decodeAudio(await file.arrayBuffer());
+      const decoded = await decodeAudio(await file.arrayBuffer());
+      const pcm = decoded.pcm;
       let chosen = lang;
+      let detectMs = 0;
       if (auto) {
         setStatus(t.statusDetect);
+        const detect0 = performance.now();
         const speech = speechOnly(pcm);
         const clip = speech.length > 16000 * 20 ? speech.slice(0, 16000 * 20) : speech;
         const verdict = clip.length > 8000 ? await session.current.detect(clip) : null;
+        detectMs = performance.now() - detect0;
         if (verdict && verdict.p >= 0.4) chosen = verdict.lang;
         else chosen = "he";
         setLang(chosen);
@@ -159,33 +234,60 @@ export default function App() {
         setBusy(false);
         return;
       }
+      const overlapDiar = diarOn && (navigator.hardwareConcurrency || 2) >= 3;
+      const startDiar = () => diarize(pcm, (done) => {
+        diarProgress.current = done;
+        noteProgress(combinedProgress());
+      }).then((d) => ({ ok: true as const, d })).catch((err) => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) }));
+      let diarTask = overlapDiar ? startDiar() : null;
       setStatus(`${t.statusLoad}…`);
       const packStarted = performance.now();
-      await session.current.loadPack(pack, (got, total) => setProgress(total ? got / total : 0));
+      await session.current.loadPack(pack, (got, total) => noteProgress(total ? got / total : 0));
       const packMs = performance.now() - packStarted;
-      setStatus(`${t.statusTranscribe}…`);
-      setProgress(0);
+      lastPcm.current = pcm;
+      asrProgress.current = 0;
+      setStatus(overlapDiar ? `${t.statusTranscribe} · ${t.statusDiarize}` : `${t.statusTranscribe}…`);
+      noteProgress(combinedProgress());
       const result = await session.current.transcribeFile(pack, chosen, pcm.slice());
+      asrProgress.current = 1;
+      noteProgress(combinedProgress());
       let next = result.words;
       let diarInitMs = 0;
       let diarInferMs = 0;
-      if (diarOn) {
+      if (diarOn && !diarTask) diarTask = startDiar();
+      if (diarTask) {
         setStatus(`${t.statusDiarize}…`);
-        const d = await diarize(pcm, (done) => setProgress(done));
-        diarInitMs = d.initMs;
-        diarInferMs = d.inferMs;
-        next = assignSpeakers(next, d.segments);
+        const separated = await diarTask;
+        if (separated.ok) {
+          diarInitMs = separated.d.initMs;
+          diarInferMs = separated.d.inferMs;
+          next = assignSpeakers(result.words, separated.d.segments);
+          setSpeakerCount(new Set(next.map((w) => w.speaker).filter((n): n is number => n !== undefined)).size);
+          setDiarError("");
+        } else {
+          setDiarError(`${t.diarizeError}: ${separated.error}`);
+          setSpeakerCount(null);
+        }
       }
+      const render0 = performance.now();
+      setWords(next);
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+      resultRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
       publishMetrics({
         mode: session.current.mode,
+        decodeMs: decoded.decodeMs,
+        resampleMs: decoded.resampleMs,
+        detectMs,
         packMs,
         inferMs: result.inferMs,
         audioSec: pcm.length / 16000,
         rtf: result.rtf,
+        workers: result.workers,
         diarInitMs,
         diarInferMs,
+        renderMs: performance.now() - render0,
+        wallMs: performance.now() - wall0,
       });
-      setWords(next);
       const speed = result.rtf > 0 ? (1 / result.rtf).toFixed(1) : "—";
       setStatus(next.length ? `${t.statusDone} · ${speed}× · ${LANG_LABEL[result.lang]?.[ui] || result.lang}` : t.noSpeech);
     } catch (err) {
@@ -193,6 +295,7 @@ export default function App() {
     } finally {
       setBusy(false);
       setProgress(0);
+      setEta(null);
     }
   }
 
@@ -204,37 +307,56 @@ export default function App() {
       setLevel(0);
       live?.stream.getTracks().forEach((tr) => tr.stop());
       await live?.ctx.close();
-      session.current.stopLive();
       const chunks = live?.chunks || [];
       setRecChunks(chunks);
+      setBusy(true);
+      jobStarted.current = performance.now();
+      asrProgress.current = 1;
+      diarProgress.current = 0;
+      const stopped = session.current.stopLive();
       if (chunks.length) {
         const blob = wavBlob(chunks);
         if (mediaUrl) URL.revokeObjectURL(mediaUrl);
         setMediaUrl(URL.createObjectURL(blob));
         setMediaKind("audio");
-        if (diarOn) {
-          const pcm = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
-          let o = 0;
-          for (const c of chunks) {
-            pcm.set(c, o);
-            o += c.length;
-          }
-          try {
-            setStatus(`${t.statusDiarize}…`);
-            const d = await diarize(pcm);
-            setWords((prev) => assignSpeakers(prev.filter((w) => !(w as Word & { partial?: boolean }).partial), d.segments));
-          } catch (err) {
-            setStatus(err instanceof Error ? err.message : String(err));
-          }
+      }
+      const pcm = chunks.length ? concatPcm(chunks) : null;
+      lastPcm.current = pcm;
+      const diarTask = diarOn && pcm
+        ? diarize(pcm, (done) => {
+          diarProgress.current = done;
+          noteProgress(done);
+        }).then((d) => ({ ok: true as const, d })).catch((err) => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) }))
+        : null;
+      await stopped;
+      liveOpen.current = false;
+      if (diarTask) {
+        setStatus(`${t.statusDiarize}…`);
+        const separated = await diarTask;
+        if (separated.ok) {
+          const labeled = assignSpeakers(wordsRef.current.filter((w) => !(w as Word & { partial?: boolean }).partial), separated.d.segments);
+          setWords(labeled);
+          setSpeakerCount(new Set(labeled.map((w) => w.speaker).filter((n): n is number => n !== undefined)).size);
+          setDiarError("");
+          setStatus(t.statusDone);
+          requestAnimationFrame(() => resultRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
+        } else {
+          setDiarError(`${t.diarizeError}: ${separated.error}`);
+          setStatus(t.diarizeError);
         }
+      } else {
+        setStatus(t.statusDone);
       }
       setBusy(false);
-      setStatus(t.statusDone);
+      setProgress(0);
+      setEta(null);
       return;
     }
     setBusy(true);
     setWords([]);
     setRecChunks([]);
+    setDiarError("");
+    setSpeakerCount(null);
     try {
       const chosen = auto ? "he" : lang;
       const pack = packFor(chosen);
@@ -252,6 +374,7 @@ export default function App() {
       src.connect(node);
       const chunks: Float32Array[] = [];
       liveRef.current = { stream, ctx, chunks };
+      liveOpen.current = true;
       node.port.onmessage = (ev) => {
         const x = ev.data as Float32Array;
         chunks.push(x.slice());
@@ -267,6 +390,7 @@ export default function App() {
       setRecording(true);
       setStatus(t.record);
     } catch (err) {
+      liveOpen.current = false;
       setBusy(false);
       setStatus(`${t.micError}: ${err instanceof Error ? err.message : err}`);
     }
@@ -279,253 +403,232 @@ export default function App() {
     void el.play();
   }
 
-  const filtered = LANGUAGES.filter((row) => {
-    const q = query.trim().toLowerCase();
-    if (!q) return true;
-    return `${row.name} ${row.nameHe} ${row.codes} ${row.pack}`.toLowerCase().includes(q);
-  });
-
   const exportNames = { ...names };
   for (const id of speakers) {
     if (!exportNames[id]) exportNames[id] = `${t.speaker} ${id + 1}`;
   }
-  const plain = generatePlainText(words, exportNames);
+  const plain = generatePlainText(stableWords, exportNames);
+  const countLabel = speakerCount === null ? "" : speakerCount === 1 ? t.speakerOne : `${t.speakersFound} ${speakerCount} ${t.speakersMany}`;
 
   return (
     <div className="app">
       <header className="top">
-        <div className="brand">
-          <span className="mark">ת</span>
-          <div>
-            <strong>{t.brand}</strong>
-            <span>{t.tagline}</span>
-          </div>
-        </div>
+        <strong className="brand">{t.brand}</strong>
         <div className="top-actions">
           <button type="button" className="ghost" onClick={() => setUi(ui === "he" ? "en" : "he")}>{ui === "he" ? "EN" : "עב"}</button>
-          <button type="button" className="ghost" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "☀" : "☾"}</button>
+          <button type="button" className="ghost" aria-label={theme === "dark" ? "light" : "dark"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "☀" : "☾"}</button>
         </div>
       </header>
 
-      {view === "home" && (
-        <main>
-          <section className="hero">
-            <p className="eyebrow">{mode === "relaxed" ? t.relaxed : mode === "simd" ? t.simd : ""}</p>
-            <h1>{t.hero}</h1>
-            <p className="lead">{t.heroSub}</p>
-          </section>
-
-          <section
-            className="drop card"
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              const file = e.dataTransfer.files[0];
-              if (file) void runFile(file);
-            }}
-          >
-            <h2>{t.drop}</h2>
-            <p>{t.dropHint}</p>
-            <div className="drop-actions">
-              <button type="button" className="primary" disabled={busy && !recording} onClick={() => fileRef.current?.click()}>{t.choose}</button>
-              <button type="button" className={recording ? "danger" : "secondary"} disabled={busy && !recording} onClick={() => void toggleRecord()}>
-                {recording ? t.stop : t.record}
-              </button>
-            </div>
-            <input
-              ref={fileRef}
-              data-testid="file"
-              type="file"
-              accept="audio/*,video/*,.mp4,.mov,.webm,.mp3,.m4a,.wav,.ogg,.aac,.flac"
-              hidden
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void runFile(file);
-                e.target.value = "";
-              }}
-            />
-            {recording && (
-              <div className="meter" aria-label={t.level}>
-                <span style={{ width: `${Math.round(level * 100)}%` }} />
-              </div>
-            )}
-            <div className="controls">
-              <label className="check">
-                <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
-                {t.auto}
-              </label>
-              <label>
-                {t.language}
-                <select value={lang} disabled={auto} onChange={(e) => setLang(e.target.value)}>
-                  <option value="he">{t.hebrew}</option>
-                  <option value="en">{t.english}</option>
-                  <option value="ru">{t.russian}</option>
-                  <option value="uk">{t.ukrainian}</option>
-                </select>
-              </label>
-              <label className="check">
-                <input data-testid="diarize" type="checkbox" checked={diarOn} onChange={(e) => setDiarOn(e.target.checked)} />
-                {t.diarize}
-              </label>
-            </div>
-            <p className="hint">{t.hebrewYes}</p>
-            <p className="hint">{t.diarizeHint}</p>
-            <div className="status" data-testid="status">{status}</div>
-            {progress > 0 && <div className="bar"><span style={{ width: `${Math.round(progress * 100)}%` }} /></div>}
-          </section>
-
-          {mediaUrl && (
-            <section className="card player">
-              <video
-                ref={mediaRef}
-                data-testid="player"
-                src={mediaUrl}
-                controls
-                playsInline
-                className={mediaKind === "video" ? "video" : "audio"}
-                onTimeUpdate={(e) => setNow(e.currentTarget.currentTime)}
-              />
-            </section>
-          )}
-
-          <section className="card result">
-            <div className="tabs">
-              <button type="button" className={tab === "transcript" ? "on" : ""} onClick={() => setTab("transcript")}>{t.transcript}</button>
-              <button type="button" className={tab === "subtitles" ? "on" : ""} onClick={() => setTab("subtitles")}>{t.subtitles}</button>
-            </div>
-            <div className="exports">
-              <button type="button" disabled={!words.length} onClick={() => downloadText(generateSRT(cues, exportNames), `${sourceName.current}.srt`, "application/x-subrip")}>{t.srt}</button>
-              <button type="button" disabled={!words.length} onClick={() => downloadText(generateVTT(cues, exportNames), `${sourceName.current}.vtt`, "text/vtt")}>{t.vtt}</button>
-              <button type="button" disabled={!words.length} onClick={() => downloadText(generateMarkdown(cues, exportNames), `${sourceName.current}.md`, "text/markdown")}>{t.markdown}</button>
-              <button type="button" data-testid="txt" disabled={!words.length} onClick={() => downloadText(plain, `${sourceName.current}.txt`, "text/plain")}>{t.text}</button>
-              <button type="button" data-testid="copy" disabled={!words.length} onClick={() => { void navigator.clipboard.writeText(plain); flash(t.copied); }}>{t.copy}</button>
-              <button type="button" disabled={!recChunks.length} onClick={() => downloadBlob(wavBlob(recChunks), "recording-16k.wav")}>{t.wav}</button>
-              <button type="button" onClick={() => { setWords([]); setStatus(t.statusReady); }}>{t.clear}</button>
-            </div>
-            {speakers.length > 0 && (
-              <div className="speakers">
-                {speakers.map((id) => (
-                  <label key={id}>
-                    <i style={{ background: SPEAKER_COLORS[id % SPEAKER_COLORS.length] }} />
-                    <input
-                      aria-label={t.rename}
-                      value={names[id] ?? `${t.speaker} ${id + 1}`}
-                      onChange={(e) => setNames((prev) => ({ ...prev, [id]: e.target.value }))}
-                    />
-                  </label>
-                ))}
-              </div>
-            )}
-            {tab === "transcript" ? (
-              <div className="transcript" data-testid="transcript" dir="auto">
-                {words.length === 0 && <span className="empty">{t.empty}</span>}
-                {words.map((w, i) => w.text === "\n" || w.text === "\n\n" ? <br key={i} /> : (
-                  <span key={i}>
-                    {i && !w.join ? " " : ""}
-                    <button
-                      type="button"
-                      className={`word${now >= w.start && now < (w.end || w.start + 0.4) ? " now" : ""}`}
-                      style={w.speaker !== undefined ? { color: SPEAKER_COLORS[w.speaker % SPEAKER_COLORS.length] } : undefined}
-                      data-start={w.start}
-                      onClick={() => seek(w.start)}
-                    >
-                      {w.text}
-                    </button>
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <div className="cues" data-testid="cues">
-                {cues.length === 0 && <span className="empty">{t.emptyCues}</span>}
-                {cues.map((c, i) => (
-                  <button type="button" key={i} className={`cue${now >= c.start && now < c.end ? " now" : ""}`} onClick={() => seek(c.start)}>
-                    <span>{c.start.toFixed(1)}–{c.end.toFixed(1)}</span>
-                    <strong>{c.speaker !== undefined ? `${exportNames[c.speaker]}: ` : ""}{c.plain}</strong>
-                  </button>
-                ))}
-              </div>
-            )}
-            <p className="meta">{words.filter((w) => w.text !== "\n" && w.text !== "\n\n").length} {t.words} · {cues.length} {t.cues}</p>
-          </section>
-
-          <section className="section">
-            <h2>{t.how}</h2>
-            <div className="grid3">
-              <article className="card"><b>01</b><h3>{t.how1}</h3><p>{t.how1d}</p></article>
-              <article className="card"><b>02</b><h3>{t.how2}</h3><p>{t.how2d}</p></article>
-              <article className="card"><b>03</b><h3>{t.how3}</h3><p>{t.how3d}</p></article>
-            </div>
-          </section>
-
-          <section className="section">
-            <h2>{t.specs}</h2>
-            <div className="specs">
-              <div className="card"><span>{t.specPack}</span><strong>{t.specPackV}</strong></div>
-              <div className="card"><span>{t.specSpeed}</span><strong>{t.specSpeedV}</strong></div>
-              <div className="card"><span>{t.specLangs}</span><strong>{t.specLangsV}</strong></div>
-              <div className="card"><span>{t.specUpload}</span><strong>{t.specUploadV}</strong></div>
-            </div>
-          </section>
-        </main>
-      )}
-
-      {view === "langs" && (
-        <main className="section">
-          <h1>{t.languages}</h1>
-          <p className="lead">{t.languagesLead}</p>
-          <p className="lead">{t.hebrewYes}</p>
-          <input className="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t.search} />
-          <div className="table-wrap card">
-            <table>
-              <thead>
-                <tr><th>{t.colLang}</th><th>{t.colCode}</th><th>{t.colPack}</th><th>{t.colSize}</th><th>{t.colWer}</th><th></th></tr>
-              </thead>
-              <tbody>
-                {filtered.map((row) => (
-                  <tr key={row.codes + row.name}>
-                    <td>{ui === "he" ? row.nameHe : row.name}</td>
-                    <td>{row.codes}</td>
-                    <td>{row.pack}</td>
-                    <td>{row.size}</td>
-                    <td>{row.fleurs}</td>
-                    <td>{row.bundled ? t.hosted : t.engineOnly}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      <main>
+        <section
+          className="drop"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            const file = e.dataTransfer.files[0];
+            if (file) void runFile(file);
+          }}
+        >
+          <button type="button" className="drop-hit" disabled={busy && !recording} onClick={() => fileRef.current?.click()}>
+            <span className="drop-title">{t.drop}</span>
+            <span className="drop-hint">{t.dropHint}</span>
+          </button>
+          <div className="drop-actions">
+            <button type="button" className="primary" disabled={busy && !recording} onClick={() => fileRef.current?.click()}>{t.choose}</button>
+            <button type="button" className={recording ? "danger" : "secondary"} disabled={busy && !recording} onClick={() => void toggleRecord()}>
+              {recording ? t.stop : t.record}
+            </button>
           </div>
-        </main>
-      )}
+          <input
+            ref={fileRef}
+            data-testid="file"
+            type="file"
+            accept="audio/*,video/*,.mp4,.mov,.webm,.mp3,.m4a,.wav,.ogg,.aac,.flac"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void runFile(file);
+              e.target.value = "";
+            }}
+          />
+          {recording && (
+            <div className="meter" aria-label={t.level}>
+              <span style={{ width: `${Math.round(level * 100)}%` }} />
+            </div>
+          )}
+          <div className="controls">
+            <label className="check">
+              <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
+              {t.auto}
+            </label>
+            <label>
+              <select aria-label={t.language} value={lang} disabled={auto} onChange={(e) => setLang(e.target.value)}>
+                <option value="he">{t.hebrew}</option>
+                <option value="en">{t.english}</option>
+                <option value="ru">{t.russian}</option>
+                <option value="uk">{t.ukrainian}</option>
+              </select>
+            </label>
+            <label className="check">
+              <input
+                data-testid="diarize"
+                type="checkbox"
+                checked={diarOn}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  setDiarOn(on);
+                  if (!on) {
+                    setSpeakerCount(null);
+                    setDiarError("");
+                    setWords((prev) => prev.map((word) => ({ ...word, speaker: undefined })));
+                    return;
+                  }
+                  const pcm = lastPcm.current;
+                  if (!pcm || !wordsRef.current.length || recording) return;
+                  setBusy(true);
+                  setStatus(`${t.statusDiarize}…`);
+                  void diarize(pcm, (done) => setProgress(done))
+                    .then((d) => {
+                      const labeled = assignSpeakers(wordsRef.current.filter((w) => !(w as Word & { partial?: boolean }).partial), d.segments);
+                      setWords(labeled);
+                      setSpeakerCount(new Set(labeled.map((w) => w.speaker).filter((n): n is number => n !== undefined)).size);
+                      setDiarError("");
+                      setStatus(t.statusDone);
+                      requestAnimationFrame(() => resultRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
+                    })
+                    .catch((err) => {
+                      const message = err instanceof Error ? err.message : String(err);
+                      setDiarError(`${t.diarizeError}: ${message}`);
+                      setStatus(t.diarizeError);
+                    })
+                    .finally(() => {
+                      setBusy(false);
+                      setProgress(0);
+                    });
+                }}
+              />
+              {t.diarize}
+            </label>
+          </div>
+          <div className="status" data-testid="status">{status}</div>
+          {speakerCount !== null && <div className="speaker-summary" data-testid="speaker-count">{countLabel}</div>}
+          {(busy || progress > 0) && (
+            <div className="progress-wrap">
+              <div className="bar" data-testid="progress"><span style={{ width: `${Math.round(progress * 100)}%` }} /></div>
+              <div className="progress-meta">
+                <span>{Math.round(progress * 100)}%</span>
+                {eta !== null && <span>{formatRemain(eta)} {t.remaining}</span>}
+              </div>
+            </div>
+          )}
+          {diarError && <p className="error" data-testid="diar-error" role="alert">{diarError}</p>}
+        </section>
 
-      {view === "about" && (
-        <main className="section prose">
-          <h1>{t.about}</h1>
-          <p>{t.aboutBody}</p>
-          <p>{t.privacy}</p>
-          <p>{t.offline}</p>
-          <p>{t.limit}</p>
-          <h2>{t.bench}</h2>
-          <p>{t.benchLead}</p>
-          <h2>{t.faq}</h2>
-          {[
-            [t.faq1q, t.faq1a],
-            [t.faq2q, t.faq2a],
-            [t.faq3q, t.faq3a],
-            [t.faq4q, t.faq4a],
-            [t.faq5q, t.faq5a],
-          ].map(([q, a]) => (
-            <details key={q} className="card"><summary>{q}</summary><p>{a}</p></details>
-          ))}
-          <button type="button" className="secondary" onClick={() => { void clearModelCache().then(() => flash(t.cacheCleared)); }}>{t.clearCache}</button>
-        </main>
-      )}
+        {mediaUrl && (
+          <section className="player">
+            <video
+              ref={mediaRef}
+              data-testid="player"
+              src={mediaUrl}
+              controls
+              playsInline
+              className={mediaKind === "video" ? "video" : "audio"}
+              onTimeUpdate={(e) => setNow(e.currentTarget.currentTime)}
+            />
+          </section>
+        )}
 
-      <nav className="bottom">
-        <button type="button" className={view === "home" ? "on" : ""} onClick={() => setView("home")}>{t.navHome}</button>
-        <button type="button" className={view === "langs" ? "on" : ""} onClick={() => setView("langs")}>{t.navLangs}</button>
-        <button type="button" className={view === "about" ? "on" : ""} onClick={() => setView("about")}>{t.navAbout}</button>
-      </nav>
+        <section className="result" ref={resultRef}>
+          <div className="tabs">
+            <button type="button" className={tab === "transcript" ? "on" : ""} onClick={() => setTab("transcript")}>{t.transcript}</button>
+            <button type="button" className={tab === "subtitles" ? "on" : ""} onClick={() => setTab("subtitles")}>{t.subtitles}</button>
+          </div>
+          {speakerCount !== null && <div className="speaker-summary">{countLabel}</div>}
+          {speakers.length > 0 && (
+            <div className="speakers">
+              {speakers.map((id) => (
+                <label key={id}>
+                  <i style={{ background: SPEAKER_COLORS[id % SPEAKER_COLORS.length] }} />
+                  <input
+                    aria-label={t.rename}
+                    value={names[id] ?? `${t.speaker} ${id + 1}`}
+                    onChange={(e) => setNames((prev) => ({ ...prev, [id]: e.target.value }))}
+                  />
+                </label>
+              ))}
+            </div>
+          )}
+          {tab === "transcript" ? (
+            <div className="transcript" data-testid="transcript" dir={lang === "he" ? "rtl" : "ltr"}>
+              {words.length === 0 && <span className="empty">{t.empty}</span>}
+              {turns.map((turn, turnIndex) => (
+                <div className="turn" key={turnIndex} style={turn.speaker !== undefined ? { color: SPEAKER_COLORS[turn.speaker % SPEAKER_COLORS.length] } : undefined}>
+                  {turn.speaker !== undefined && (
+                    <div className="turn-label" data-testid="speaker-label" style={{ color: SPEAKER_COLORS[turn.speaker % SPEAKER_COLORS.length] }}>
+                      {speakerName(turn.speaker)}
+                    </div>
+                  )}
+                  <div className="turn-words">
+                    {turn.items.map(({ word: w, index: i }) => w.text === "\n" || w.text === "\n\n" ? <br key={i} /> : (
+                      <span key={i}>
+                        {i && !w.join ? " " : ""}
+                        <button
+                          type="button"
+                          className={`word${now >= w.start && now < (w.end || w.start + 0.4) ? " now" : ""}`}
+                          style={w.speaker !== undefined ? { color: SPEAKER_COLORS[w.speaker % SPEAKER_COLORS.length] } : undefined}
+                          data-start={w.start}
+                          onClick={() => seek(w.start)}
+                        >
+                          {w.text}
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="cues" data-testid="cues">
+              {cues.length === 0 && <span className="empty">{t.emptyCues}</span>}
+              {cues.map((c, i) => (
+                <button type="button" key={i} className={`cue${now >= c.start && now < c.end ? " now" : ""}`} onClick={() => seek(c.start)}>
+                  <span>{c.start.toFixed(1)}–{c.end.toFixed(1)}</span>
+                  <strong>{c.speaker !== undefined ? `${exportNames[c.speaker]}: ` : ""}{c.plain}</strong>
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="exports">
+            <button type="button" disabled={!stableWords.length} onClick={() => downloadText(generateSRT(cues, exportNames), `${sourceName.current}.srt`, "application/x-subrip")}>{t.srt}</button>
+            <button type="button" disabled={!stableWords.length} onClick={() => downloadText(generateVTT(cues, exportNames), `${sourceName.current}.vtt`, "text/vtt")}>{t.vtt}</button>
+            <button type="button" disabled={!stableWords.length} onClick={() => downloadText(generateMarkdown(cues, exportNames), `${sourceName.current}.md`, "text/markdown")}>{t.markdown}</button>
+            <button type="button" data-testid="txt" disabled={!stableWords.length} onClick={() => downloadText(plain, `${sourceName.current}.txt`, "text/plain")}>{t.text}</button>
+            <button type="button" data-testid="copy" disabled={!stableWords.length} onClick={() => { void navigator.clipboard.writeText(plain); flash(t.copied); }}>{t.copy}</button>
+            <button type="button" disabled={!recChunks.length} onClick={() => downloadBlob(wavBlob(recChunks), "recording-16k.wav")}>{t.wav}</button>
+            <button type="button" onClick={() => { setWords([]); setSpeakerCount(null); setDiarError(""); setStatus(t.statusReady); }}>{t.clear}</button>
+          </div>
+          <p className="meta">{stableWords.filter((w) => w.text !== "\n" && w.text !== "\n\n").length} {t.words} · {cues.length} {t.cues}</p>
+        </section>
+      </main>
+
+      <footer className="foot">
+        <button type="button" className="link" onClick={() => setAbout(true)}>{t.about}</button>
+      </footer>
+
+      {about && (
+        <div className="modal" role="dialog" aria-modal="true" aria-label={t.about}>
+          <div className="modal-card">
+            <h2>{t.about}</h2>
+            <p>{t.aboutBody}</p>
+            <p><a href="/licenses/Apache-2.0.txt">{t.licenseTiny}</a></p>
+            <p><a href="/licenses/OpenMDW-1.1.txt">{t.licenseDiar}</a> · <a href="/licenses/MIT-nemotron-diarization-web.txt">MIT</a></p>
+            <button type="button" className="primary" onClick={() => setAbout(false)}>{t.close}</button>
+          </div>
+        </div>
+      )}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
 }
+

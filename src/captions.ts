@@ -199,6 +199,20 @@ function segmentDistance(word: Word, seg: SpeakerSegment): number {
   return 0;
 }
 
+export function speakerTurns(words: Word[]): { speaker?: number; items: { word: Word; index: number }[] }[] {
+  const turns: { speaker?: number; items: { word: Word; index: number }[] }[] = [];
+  words.forEach((word, index) => {
+    const last = turns[turns.length - 1];
+    if (!last || (word.speaker !== undefined && last.speaker !== undefined && word.speaker !== last.speaker)) {
+      turns.push({ speaker: word.speaker, items: [{ word, index }] });
+      return;
+    }
+    if (last.speaker === undefined && word.speaker !== undefined) last.speaker = word.speaker;
+    last.items.push({ word, index });
+  });
+  return turns;
+}
+
 export function assignSpeakers(words: Word[], segments: SpeakerSegment[]): Word[] {
   const labeled = words.map((w) => {
     if (w.text === "\n" || w.text === "\n\n") return w;

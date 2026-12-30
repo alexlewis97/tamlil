@@ -30,16 +30,17 @@ async function shot(name, viewport, ui, file, lang, diarize) {
     const input = await page.$("[data-testid=file]");
     await input.uploadFile(file);
     await page.waitForFunction(() => /הסתיים|Done/.test(document.querySelector("[data-testid=status]")?.textContent || ""), { timeout: 180000 });
-    await page.evaluate(() => document.querySelector("[data-testid=transcript]")?.scrollIntoView({ block: "center" }));
+    await page.evaluate(() => document.querySelector("[data-testid=speaker-count]")?.scrollIntoView({ block: "start" }));
   }
   await page.screenshot({ path: `${out}/${name}`, fullPage: false });
   await page.close();
   console.log("saved", name);
 }
 
-await shot("tamlil-desktop-he.png", { width: 1280, height: 900 }, "he", "/tmp/samples/he-fleurs.wav", "he", false);
-await shot("tamlil-desktop-en.png", { width: 1280, height: 900 }, "en", "/tmp/samples/en-fleurs.wav", "en", false);
-await shot("tamlil-phone-he.png", { width: 390, height: 844, isMobile: true }, "he", "/tmp/samples/he-fleurs.wav", "he", false);
-await shot("tamlil-phone-en.png", { width: 390, height: 844, isMobile: true }, "en", "/tmp/samples/en-fleurs.wav", "en", false);
-await shot("tamlil-diarization.png", { width: 1280, height: 900 }, "he", "/tmp/samples/two-en.wav", "en", true);
+await shot("tamlil-desktop-he.png", { width: 1280, height: 900 }, "he", "/tmp/samples/he-fleurs.wav", "he", true);
+await shot("tamlil-desktop-en.png", { width: 1280, height: 900 }, "en", "/tmp/samples/en-fleurs.wav", "en", true);
+await shot("tamlil-phone-he.png", { width: 390, height: 844, isMobile: true }, "he", "/tmp/samples/he-fleurs.wav", "he", true);
+await shot("tamlil-phone-en.png", { width: 390, height: 844, isMobile: true }, "en", "/tmp/samples/en-fleurs.wav", "en", true);
+await shot("tamlil-desktop-speakers.png", { width: 1280, height: 900 }, "he", "/tmp/samples/interview-6m.wav", "en", true);
+await shot("tamlil-phone-speakers.png", { width: 390, height: 844, isMobile: true }, "he", "/tmp/samples/interview-6m.wav", "en", true);
 await browser.close();

@@ -27,7 +27,7 @@ await page.waitForFunction(() => {
   return el && /מוכן|Ready/.test(el.textContent || "");
 }, { timeout: 60000 });
 console.log("boot_ms", Date.now() - t0);
-console.log("mode", await page.$eval(".eyebrow", (el) => el.textContent));
+console.log("diar_default", await page.$eval("[data-testid=diarize]", (el) => el.checked));
 
 async function pickLanguage(lang) {
   await page.evaluate((lang) => {
@@ -80,14 +80,13 @@ const srtName = readdirSync(outDir).find((name) => name.endsWith(".srt"));
 const srt = srtName ? readFileSync(`${outDir}/${srtName}`, "utf8") : "";
 console.log("srt", srt.slice(0, 180));
 
-await page.evaluate(() => {
-  const diar = document.querySelector("[data-testid=diarize]");
-  if (diar && !diar.checked) diar.click();
-});
+const diarDefault = await page.$eval("[data-testid=diarize]", (el) => el.checked);
 const diar = await transcribe("/tmp/samples/two-en.wav", "diar");
 const speakers = await page.$$eval(".speakers input", (els) => els.map((el) => el.value));
 const colors = await page.$$eval("[data-testid=transcript] .word", (els) => [...new Set(els.map((el) => el.style.color).filter(Boolean))]);
-console.log("speakers", speakers, "colors", colors);
+const speakerCount = await page.$eval("[data-testid=speaker-count]", (el) => el.textContent);
+const speakerLabels = await page.$$eval("[data-testid=speaker-label]", (els) => els.map((el) => el.textContent));
+console.log("speakers", speakers, "colors", colors, "count", speakerCount, "labels", speakerLabels);
 
 for (const name of readdirSync(outDir)) {
   if (name.endsWith(".srt") || name.endsWith(".txt") || name.endsWith(".vtt") || name.endsWith(".md")) {
@@ -107,7 +106,7 @@ await page.evaluate(() => {
   btn?.click();
 });
 await page.waitForFunction(() => document.documentElement.lang === "en" && document.documentElement.dir === "ltr");
-const englishHero = await page.$eval("h1", (el) => el.textContent);
+const englishHero = await page.$eval(".drop-title", (el) => el.textContent);
 console.log("english_hero", englishHero);
 
 const third = requests.filter((u) => /huggingface|jsdelivr|googleapis|gstatic|cdn\./i.test(u));
@@ -117,8 +116,8 @@ writeFileSync("/tmp/e2e-out/requests.txt", requests.join("\n"));
 const heOk = /[\u0590-\u05FF]{8,}/.test(he.transcript || "") && !/יופיע כאן/.test(he.transcript || "");
 const enOk = /satellite/i.test(en.transcript || "");
 const srtOk = /-->/.test(srt) && /satellite/i.test(srt);
-const diarOk = speakers.length >= 2 && colors.length >= 2 && /Speaker 1:|דובר 1:/.test(diarSrt) && /Speaker 2:|דובר 2:/.test(diarSrt);
-const langOk = englishHero === "Local transcription";
+const diarOk = diarDefault && speakers.length >= 2 && colors.length >= 2 && speakerLabels.length >= 2 && /Speaker 1:|דובר 1:/.test(diarSrt) && /Speaker 2:|דובר 2:/.test(diarSrt);
+const langOk = englishHero === "Drop a file here";
 console.log("RESULT", { heOk, enOk, seek: seek.ok, srtOk, diarOk, langOk, third: third.length });
 await browser.close();
 if (!heOk || !enOk || !seek.ok || !srtOk || !diarOk || !langOk || third.length) process.exit(1);

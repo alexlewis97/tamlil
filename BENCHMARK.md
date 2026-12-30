@@ -1,39 +1,44 @@
 # Benchmark
 
-Measured in headless Chrome 157 on this Linux VM (4 cores), serving the production build from localhost. Each run used a fresh browser profile. Realtime factor is audio duration divided by inference time. A factor above 1 means faster than realtime.
+Measured in headless Chrome 157 on this Linux VM (4 cores), serving the production build from localhost. The clip is a 10 min 14 s Hebrew radio interview from Kan, `ב' הנבחרים`, stored for the test as a 128 kb/s MP3. It includes the station open and more than one speaker. Language was set to Hebrew. Speaker separation was on.
 
-Clips:
+Realtime factor is audio duration divided by stage time. Wall time is from choosing the file until the page reports that the job finished.
 
-- Hebrew, 1 minute: the first 60 seconds of the Wikimedia Commons spoken-Wikipedia recording `He-crow.ogg`.
-- Hebrew, 5 minutes: that same recording looped to 300 seconds.
-- English, 1 minute and 5 minutes: the LibriVox reading of *The Art of War*, chapters 1–2, trimmed to 60 and 300 seconds.
+Chrome's CPU throttle does not slow Web Workers in this browser: a worker loop took 378 ms at 1× and 378 ms at 4×, and the old pipeline stayed at 253 s with the throttle set to 4×. The mobile-style measurement therefore pins Chrome to one CPU with `taskset`. Under that pin, `navigator.hardwareConcurrency` is 1.
 
-First load is the time from navigation until the page reports that the engine is ready. It includes fetching the WASM runtime from localhost, and it does not include a language pack. Language-pack init is the first load of that pack into the WASM engine. Diarization init is the first fetch of the Nemotron ONNX files plus ONNX Runtime session creation.
+## Where the time went
 
-## TinyASR
+Before the change, the stages ran one after another. Silero VAD and TinyPar punctuation run inside the TinyASR file handle, so their time is included in transcription. Rendering the finished transcript took a few tens of milliseconds.
 
-| Mode | Clip | First load | Engine boot | Pack init | Inference | Realtime factor |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Relaxed SIMD | Hebrew 1 min | 1078 ms | 108 ms | 624 ms | 9.96 s | 6.0× |
-| Relaxed SIMD | Hebrew 5 min |  |  | cached | 45.6 s | 6.6× |
-| Relaxed SIMD | English 1 min |  |  | 484 ms | 6.13 s | 9.8× |
-| Relaxed SIMD | English 5 min |  |  | cached | 28.0 s | 10.7× |
-| Plain SIMD | Hebrew 1 min | 1072 ms | 112 ms | 624 ms | 20.7 s | 2.9× |
-| Plain SIMD | Hebrew 5 min |  |  | cached | 93.2 s | 3.2× |
-| Plain SIMD | English 1 min |  |  | 532 ms | 10.9 s | 5.5× |
-| Plain SIMD | English 5 min |  |  | cached | 49.8 s | 6.0× |
+| Stage | Desktop before | One core before |
+| --- | ---: | ---: |
+| Decode MP3 | 1.48 s | |
+| Resample to 16 kHz mono | 0.08 s | |
+| Decode stage on the page, including the file read | 2.0 s | 2.0 s |
+| Language-pack init | 0.66 s | 1.21 s |
+| Transcription, including VAD and punctuation | 92.1 s | 96.5 s |
+| Diarization model init | 5.1 s | 6.5 s |
+| Diarization | 149.5 s | 153.2 s |
+| Wall time | 249.7 s | 259.4 s |
 
-Relaxed SIMD was about twice as fast as plain SIMD on these clips. The site uses Relaxed SIMD when the browser supports it, and plain SIMD otherwise. Force the fallback with `?wasm=simd`.
+Diarization was the long pole. It started only after transcription finished, and it ran on one ONNX Runtime thread. Transcription itself used one ASR worker.
 
-## Speaker diarization
+## After
 
-NVIDIA Nemotron 3 Diarization, quantized ONNX, WASM, one thread, offline mode. Diarization ran after transcription. The first clip includes model init.
+On a machine with at least 3 cores, transcription is split across `hardwareConcurrency - 1` workers, capped at 4, and diarization runs at the same time. Diarization uses 2 ONNX Runtime threads when the page is cross-origin isolated. On 1 or 2 cores the two jobs stay sequential, because overlapping them on one core slowed transcription from 96 s to 198 s and did not reduce wall time.
 
-| Clip | Model init | Diarization | Realtime factor | Transcription + diarization wall time |
-| --- | ---: | ---: | ---: | ---: |
-| Hebrew 1 min | 5.03 s | 14.0 s | 4.3× | 29.8 s |
-| Hebrew 5 min | cached | 72.1 s | 4.2× | 118 s |
-| English 1 min | cached | 14.3 s | 4.2× | 21.2 s |
-| English 5 min | cached | 72.0 s | 4.2× | 101 s |
+| Stage | Desktop after | One core after |
+| --- | ---: | ---: |
+| Decode | 1.48 s | 1.70 s |
+| Resample | 0.11 s | 0.17 s |
+| Language-pack init | 0.79 s | 1.28 s |
+| Transcription | 38.4 s, 3 workers | 95.3 s, 1 worker |
+| Diarization init | 7.3 s | 6.6 s |
+| Diarization | 90.6 s | 154.5 s |
+| Render | 0.04 s | 0.09 s |
+| Wall time | 100.1 s | 260.0 s |
+| First transcript words | 4.5 s | 4.6 s |
 
-Diarization stayed faster than realtime on both languages and both lengths. These numbers are from one machine and one browser. A phone will be slower.
+Desktop wall time fell from 249.7 s to 100.1 s, about 2.5×. Transcription itself went from 92.1 s to 38.4 s. Diarization went from 149.5 s to 90.6 s and became the remaining limit, which is why the wall time is about 100 s rather than the transcription time. The one-core wall time stayed about 260 s. The transcript still appears while recognition is running, and the progress bar shows the remaining time.
+
+These numbers are from one machine. A phone with fewer or slower cores will be closer to the one-core column.

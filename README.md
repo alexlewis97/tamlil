@@ -1,6 +1,6 @@
 # Tamlil
 
-Tamlil is a static, bilingual transcription site. Hebrew is the default interface. English is a persisted toggle. Audio is decoded and transcribed in the browser with [TinyASR](https://github.com/dkaraush/tinyasr). Optional speaker labels come from NVIDIA Nemotron 3 Diarization, also in the browser.
+Tamlil is a static, bilingual transcription site. Hebrew is the default interface. English is a persisted toggle. Audio is decoded and transcribed in the browser with [TinyASR](https://github.com/dkaraush/tinyasr). Speaker labels come from NVIDIA Nemotron 3 Diarization, also in the browser.
 
 Nothing is uploaded. After the first visit, the model files stay in the browser cache.
 
@@ -55,7 +55,7 @@ A ready-made static build can also be uploaded as-is. Put `vercel.json` next to 
 
 The requested model exists: [nvidia/Nemotron-3-Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization), released under OpenMDW-1.1. A browser ONNX export exists at [onnx-community/Nemotron-3-Diarization-ONNX](https://huggingface.co/onnx-community/Nemotron-3-Diarization-ONNX). This site vendors the quantized graph and runs it with ONNX Runtime Web. The streaming feature pipeline is the MIT browser port from `khawjaahmad/nemotron-diarization-web`.
 
-Diarization is an optional toggle. Speakers are numbered from the first voice, can be renamed, and are written into SRT, VTT, Markdown, and plain text. On the benchmark machine, diarization ran at about 4.2× realtime. See [BENCHMARK.md](BENCHMARK.md).
+Speaker separation is on by default and can be switched off. Speakers are numbered from the first voice, labeled on each turn, can be renamed, and are written into SRT, VTT, Markdown, and plain text. If separation fails, the transcript stays and the page shows the error. See [BENCHMARK.md](BENCHMARK.md).
 
 ## Licenses
 
