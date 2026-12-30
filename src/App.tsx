@@ -96,6 +96,7 @@ export default function App() {
   const [toast, setToast] = useState("");
   const [diarError, setDiarError] = useState("");
   const [speakerCount, setSpeakerCount] = useState<number | null>(null);
+  const [diarPending, setDiarPending] = useState(false);
   const mediaRef = useRef<HTMLVideoElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const liveRef = useRef<{ stream: MediaStream; ctx: AudioContext; chunks: Float32Array[] } | null>(null);
@@ -124,7 +125,7 @@ export default function App() {
   }, [diarOn]);
 
   function noteProgress(next: number) {
-    const clamped = Math.max(0, Math.min(1, next));
+    const clamped = Math.max(0, Math.min(0.99, next));
     setProgress(clamped);
     const elapsed = (performance.now() - jobStarted.current) / 1000;
     if (clamped > 0.04 && elapsed > 0.4) setEta(elapsed * (1 - clamped) / clamped);
@@ -202,6 +203,7 @@ export default function App() {
     setNames({});
     setDiarError("");
     setSpeakerCount(null);
+    setDiarPending(diarOn);
     asrProgress.current = 0;
     diarProgress.current = 0;
     jobStarted.current = performance.now();
@@ -230,6 +232,7 @@ export default function App() {
       }
       const pack = packFor(chosen);
       if (!pack) {
+        setDiarPending(false);
         setStatus(t.packMissing);
         setBusy(false);
         return;
@@ -246,7 +249,7 @@ export default function App() {
       const packMs = performance.now() - packStarted;
       lastPcm.current = pcm;
       asrProgress.current = 0;
-      setStatus(overlapDiar ? `${t.statusTranscribe} · ${t.statusDiarize}` : `${t.statusTranscribe}…`);
+      setStatus(overlapDiar ? `${t.statusTranscribe} · ${t.statusDiarize}…` : `${t.statusTranscribe}…`);
       noteProgress(combinedProgress());
       const result = await session.current.transcribeFile(pack, chosen, pcm.slice());
       asrProgress.current = 1;
@@ -268,6 +271,9 @@ export default function App() {
           setDiarError(`${t.diarizeError}: ${separated.error}`);
           setSpeakerCount(null);
         }
+        setDiarPending(false);
+      } else {
+        setDiarPending(false);
       }
       const render0 = performance.now();
       setWords(next);
@@ -291,6 +297,7 @@ export default function App() {
       const speed = result.rtf > 0 ? (1 / result.rtf).toFixed(1) : "—";
       setStatus(next.length ? `${t.statusDone} · ${speed}× · ${LANG_LABEL[result.lang]?.[ui] || result.lang}` : t.noSpeech);
     } catch (err) {
+      setDiarPending(false);
       setStatus(err instanceof Error ? err.message : t.decodeError);
     } finally {
       setBusy(false);
@@ -322,6 +329,8 @@ export default function App() {
       }
       const pcm = chunks.length ? concatPcm(chunks) : null;
       lastPcm.current = pcm;
+      setDiarPending(Boolean(diarOn && pcm));
+      if (diarOn && pcm) setStatus(`${t.statusDiarize}…`);
       const diarTask = diarOn && pcm
         ? diarize(pcm, (done) => {
           diarProgress.current = done;
@@ -338,13 +347,16 @@ export default function App() {
           setWords(labeled);
           setSpeakerCount(new Set(labeled.map((w) => w.speaker).filter((n): n is number => n !== undefined)).size);
           setDiarError("");
+          setDiarPending(false);
           setStatus(t.statusDone);
           requestAnimationFrame(() => resultRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
         } else {
           setDiarError(`${t.diarizeError}: ${separated.error}`);
+          setDiarPending(false);
           setStatus(t.diarizeError);
         }
       } else {
+        setDiarPending(false);
         setStatus(t.statusDone);
       }
       setBusy(false);
@@ -357,6 +369,7 @@ export default function App() {
     setRecChunks([]);
     setDiarError("");
     setSpeakerCount(null);
+    setDiarPending(false);
     try {
       const chosen = auto ? "he" : lang;
       const pack = packFor(chosen);
@@ -408,7 +421,14 @@ export default function App() {
     if (!exportNames[id]) exportNames[id] = `${t.speaker} ${id + 1}`;
   }
   const plain = generatePlainText(stableWords, exportNames);
-  const countLabel = speakerCount === null ? "" : speakerCount === 1 ? t.speakerOne : `${t.speakersFound} ${speakerCount} ${t.speakersMany}`;
+  const countLabel = diarPending
+    ? `${t.statusDiarize}…`
+    : speakerCount === null
+      ? ""
+      : speakerCount === 1
+        ? t.speakerOne
+        : `${t.speakersFound} ${speakerCount} ${t.speakersMany}`;
+  const showSpeakerLine = diarPending || speakerCount !== null;
 
   return (
     <div className="app">
@@ -480,6 +500,7 @@ export default function App() {
                   setDiarOn(on);
                   if (!on) {
                     setSpeakerCount(null);
+                    setDiarPending(false);
                     setDiarError("");
                     setWords((prev) => prev.map((word) => ({ ...word, speaker: undefined })));
                     return;
@@ -487,18 +508,22 @@ export default function App() {
                   const pcm = lastPcm.current;
                   if (!pcm || !wordsRef.current.length || recording) return;
                   setBusy(true);
+                  setDiarPending(true);
+                  setSpeakerCount(null);
                   setStatus(`${t.statusDiarize}…`);
-                  void diarize(pcm, (done) => setProgress(done))
+                  void diarize(pcm, (done) => setProgress(Math.min(0.99, done)))
                     .then((d) => {
                       const labeled = assignSpeakers(wordsRef.current.filter((w) => !(w as Word & { partial?: boolean }).partial), d.segments);
                       setWords(labeled);
                       setSpeakerCount(new Set(labeled.map((w) => w.speaker).filter((n): n is number => n !== undefined)).size);
+                      setDiarPending(false);
                       setDiarError("");
                       setStatus(t.statusDone);
                       requestAnimationFrame(() => resultRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
                     })
                     .catch((err) => {
                       const message = err instanceof Error ? err.message : String(err);
+                      setDiarPending(false);
                       setDiarError(`${t.diarizeError}: ${message}`);
                       setStatus(t.diarizeError);
                     })
@@ -512,7 +537,7 @@ export default function App() {
             </label>
           </div>
           <div className="status" data-testid="status">{status}</div>
-          {speakerCount !== null && <div className="speaker-summary" data-testid="speaker-count">{countLabel}</div>}
+          {showSpeakerLine && <div className="speaker-summary" data-testid="speaker-count">{countLabel}</div>}
           {(busy || progress > 0) && (
             <div className="progress-wrap">
               <div className="bar" data-testid="progress"><span style={{ width: `${Math.round(progress * 100)}%` }} /></div>
@@ -544,7 +569,7 @@ export default function App() {
             <button type="button" className={tab === "transcript" ? "on" : ""} onClick={() => setTab("transcript")}>{t.transcript}</button>
             <button type="button" className={tab === "subtitles" ? "on" : ""} onClick={() => setTab("subtitles")}>{t.subtitles}</button>
           </div>
-          {speakerCount !== null && <div className="speaker-summary">{countLabel}</div>}
+          {showSpeakerLine && <div className="speaker-summary" data-testid="speaker-count-result">{countLabel}</div>}
           {speakers.length > 0 && (
             <div className="speakers">
               {speakers.map((id) => (

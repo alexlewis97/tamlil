@@ -38,6 +38,7 @@ export async function clearModelCache(): Promise<void> {
   if ("caches" in window) {
     await caches.delete(CACHE);
     await caches.delete("tamlil-shell-v1");
+    await caches.delete("tamlil-shell-v2");
   }
 }
 
