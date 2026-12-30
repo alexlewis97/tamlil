@@ -1,6 +1,6 @@
-# Tamlil
+# HaKaldan
 
-Tamlil is a static, bilingual transcription site. Hebrew is the default interface. English is a persisted toggle. Audio is decoded and transcribed in the browser with [TinyASR](https://github.com/dkaraush/tinyasr). Speaker labels come from NVIDIA Nemotron 3 Diarization, also in the browser.
+HaKaldan (הקלדן) is a static, bilingual transcription site. Hebrew is the default interface. English is a persisted toggle. Audio is decoded and transcribed in the browser with [TinyASR](https://github.com/dkaraush/tinyasr). Speaker labels come from NVIDIA Nemotron 3 Diarization, also in the browser.
 
 Nothing is uploaded. After the first visit, the model files stay in the browser cache.
 

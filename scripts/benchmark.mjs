@@ -22,7 +22,7 @@ async function open(wasm) {
   await page.goto(url, { waitUntil: "networkidle0", timeout: 120000 });
   await page.waitForFunction(() => /מוכן|Ready/.test(document.querySelector("[data-testid=status]")?.textContent || ""), { timeout: 120000 });
   const firstLoadMs = Date.now() - t0;
-  const metrics = await page.evaluate(() => window.__tamlil || {});
+  const metrics = await page.evaluate(() => window.__hakaldan || {});
   return { browser, page, firstLoadMs, metrics };
 }
 
@@ -35,7 +35,7 @@ async function runClip(page, clip, diarize) {
     const sel = document.querySelector("select");
     sel.value = lang;
     sel.dispatchEvent(new Event("change", { bubbles: true }));
-    window.__tamlil = {};
+    window.__hakaldan = {};
   }, clip.lang, diarize);
   const input = await page.$("[data-testid=file]");
   const t0 = Date.now();
@@ -46,7 +46,7 @@ async function runClip(page, clip, diarize) {
   }, { timeout: 600000 });
   const wallMs = Date.now() - t0;
   const status = await page.$eval("[data-testid=status]", (el) => el.textContent);
-  const metrics = await page.evaluate(() => window.__tamlil || {});
+  const metrics = await page.evaluate(() => window.__hakaldan || {});
   const words = await page.$eval("[data-testid=transcript]", (el) => el.textContent || "");
   if (!/הסתיים|Done/.test(status || "") || words.length < 20) {
     throw new Error(`${clip.id} failed: ${status} :: ${words.slice(0, 120)}`);

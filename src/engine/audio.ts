@@ -1,4 +1,4 @@
-const CACHE = "tamlil-models-v1";
+const CACHE = "hakaldan-models-v1";
 
 export async function cachedBuffer(url: string, onProgress?: (got: number, total: number) => void): Promise<ArrayBuffer> {
   const cache = "caches" in window ? await caches.open(CACHE) : null;
@@ -37,8 +37,13 @@ export async function gunzip(buf: ArrayBuffer): Promise<ArrayBuffer> {
 export async function clearModelCache(): Promise<void> {
   if ("caches" in window) {
     await caches.delete(CACHE);
+    await caches.delete("tamlil-models-v1");
     await caches.delete("tamlil-shell-v1");
     await caches.delete("tamlil-shell-v2");
+    await caches.delete("hakaldan-shell-v1");
+    await caches.delete("hakaldan-shell-v2");
+    await caches.delete("hakaldan-shell-v3");
+    await caches.delete("hakaldan-shell-v4");
   }
 }
 

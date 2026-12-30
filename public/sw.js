@@ -1,5 +1,5 @@
-const CACHE = "tamlil-shell-v2";
-const SHELL = "tamlil-shell-";
+const CACHE = "hakaldan-shell-v4";
+const SHELL = "hakaldan-shell-";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());

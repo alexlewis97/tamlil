@@ -14,7 +14,7 @@ async function shot(name, viewport, ui, file, lang, diarize) {
   const page = await browser.newPage();
   await page.setViewport(viewport);
   await page.goto("http://127.0.0.1:4173", { waitUntil: "networkidle0" });
-  await page.evaluate((ui) => localStorage.setItem("tamlil.lang", ui), ui);
+  await page.evaluate((ui) => localStorage.setItem("hakaldan.lang", ui), ui);
   await page.reload({ waitUntil: "networkidle0" });
   await page.waitForFunction(() => /מוכן|Ready/.test(document.querySelector("[data-testid=status]")?.textContent || ""), { timeout: 60000 });
   if (file) {
@@ -37,10 +37,10 @@ async function shot(name, viewport, ui, file, lang, diarize) {
   console.log("saved", name);
 }
 
-await shot("tamlil-desktop-he.png", { width: 1280, height: 900 }, "he", "/tmp/samples/he-fleurs.wav", "he", true);
-await shot("tamlil-desktop-en.png", { width: 1280, height: 900 }, "en", "/tmp/samples/en-fleurs.wav", "en", true);
-await shot("tamlil-phone-he.png", { width: 390, height: 844, isMobile: true }, "he", "/tmp/samples/he-fleurs.wav", "he", true);
-await shot("tamlil-phone-en.png", { width: 390, height: 844, isMobile: true }, "en", "/tmp/samples/en-fleurs.wav", "en", true);
-await shot("tamlil-desktop-speakers.png", { width: 1280, height: 900 }, "he", "/tmp/samples/interview-6m.wav", "en", true);
-await shot("tamlil-phone-speakers.png", { width: 390, height: 844, isMobile: true }, "he", "/tmp/samples/interview-6m.wav", "en", true);
+await shot("hakaldan-desktop-he.png", { width: 1280, height: 900 }, "he", "/tmp/samples/he-fleurs.wav", "he", true);
+await shot("hakaldan-desktop-en.png", { width: 1280, height: 900 }, "en", "/tmp/samples/en-fleurs.wav", "en", true);
+await shot("hakaldan-phone-he.png", { width: 390, height: 844, isMobile: true }, "he", "/tmp/samples/he-fleurs.wav", "he", true);
+await shot("hakaldan-phone-en.png", { width: 390, height: 844, isMobile: true }, "en", "/tmp/samples/en-fleurs.wav", "en", true);
+await shot("hakaldan-desktop-speakers.png", { width: 1280, height: 900 }, "he", "/tmp/samples/interview-6m.wav", "en", true);
+await shot("hakaldan-phone-speakers.png", { width: 390, height: 844, isMobile: true }, "he", "/tmp/samples/interview-6m.wav", "en", true);
 await browser.close();

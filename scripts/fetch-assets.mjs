@@ -41,6 +41,8 @@ const DIAR = [
   ["processor_config.json", "https://huggingface.co/onnx-community/Nemotron-3-Diarization-ONNX/resolve/main/processor_config.json"],
   ["model_quantized.onnx", "https://huggingface.co/onnx-community/Nemotron-3-Diarization-ONNX/resolve/main/onnx/model_quantized.onnx"],
   ["model_quantized.onnx_data", "https://huggingface.co/onnx-community/Nemotron-3-Diarization-ONNX/resolve/main/onnx/model_quantized.onnx_data"],
+  ["model_q4.onnx", "https://huggingface.co/onnx-community/Nemotron-3-Diarization-ONNX/resolve/main/onnx/model_q4.onnx"],
+  ["model_q4.onnx_data", "https://huggingface.co/onnx-community/Nemotron-3-Diarization-ONNX/resolve/main/onnx/model_q4.onnx_data"],
 ];
 
 function ensure(dir) {

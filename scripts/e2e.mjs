@@ -74,6 +74,8 @@ console.log("seek", seek);
 
 const client = await page.createCDPSession();
 await client.send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: outDir });
+await page.click('button[aria-label="ייצוא"], button[aria-label="Export"]');
+await page.waitForSelector(".exports button");
 await page.click(".exports button");
 await new Promise((r) => setTimeout(r, 700));
 const srtName = readdirSync(outDir).find((name) => name.endsWith(".srt"));
@@ -102,11 +104,20 @@ const diarSrt = readFileSync(`${outDir}/two-en.srt`, "utf8");
 console.log("diar_srt", diarSrt.slice(0, 240));
 
 await page.evaluate(() => {
+  document.querySelector(".sheet-back:not([hidden])")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   const btn = [...document.querySelectorAll("button")].find((b) => b.textContent === "EN");
   btn?.click();
 });
 await page.waitForFunction(() => document.documentElement.lang === "en" && document.documentElement.dir === "ltr");
-const englishHero = await page.$eval(".drop-title", (el) => el.textContent);
+await page.evaluate(() => {
+  document.querySelector('button[aria-label="Export"]')?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+});
+await page.waitForSelector(".exports button");
+await page.$$eval(".exports button", (buttons) => {
+  buttons.find((b) => b.textContent === "New")?.click();
+});
+await page.waitForSelector("[data-testid=hero-line]");
+const englishHero = await page.$eval("[data-testid=hero-line]", (el) => el.textContent);
 console.log("english_hero", englishHero);
 
 const third = requests.filter((u) => /huggingface|jsdelivr|googleapis|gstatic|cdn\./i.test(u));
@@ -117,7 +128,7 @@ const heOk = /[\u0590-\u05FF]{8,}/.test(he.transcript || "") && !/יופיע כ�
 const enOk = /satellite/i.test(en.transcript || "");
 const srtOk = /-->/.test(srt) && /satellite/i.test(srt);
 const diarOk = diarDefault && speakers.length >= 2 && colors.length >= 2 && speakerLabels.length >= 2 && /Speaker 1:|דובר 1:/.test(diarSrt) && /Speaker 2:|דובר 2:/.test(diarSrt);
-const langOk = englishHero === "Drop a file here";
+const langOk = englishHero === "Record a conversation, or upload one.";
 console.log("RESULT", { heOk, enOk, seek: seek.ok, srtOk, diarOk, langOk, third: third.length });
 await browser.close();
 if (!heOk || !enOk || !seek.ok || !srtOk || !diarOk || !langOk || third.length) process.exit(1);
