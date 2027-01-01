@@ -14,6 +14,7 @@ import {
 import { downloadBlob, downloadText, wavBlob } from "./engine/audio";
 import { diarize, disposeDiarization, pushLiveDiarization, startLiveDiarization, stopLiveDiarization } from "./engine/diarize";
 import { decodeAudio, packFor, speechOnly, TinySession } from "./engine/session";
+import { processTranscript, type TranscriptAction } from "./engine/openrouter";
 import { Logo } from "./Logo";
 
 const LANG_LABEL: Record<string, { he: string; en: string }> = {
@@ -125,6 +126,9 @@ export default function App() {
   const [diarPending, setDiarPending] = useState(false);
   const [refining, setRefining] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [aiBusy, setAiBusy] = useState<TranscriptAction | null>(null);
+  const [aiResult, setAiResult] = useState<{ action: TranscriptAction; text: string } | null>(null);
+  const [aiError, setAiError] = useState("");
   const mediaRef = useRef<HTMLVideoElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const waveRef = useRef<HTMLCanvasElement | null>(null);
@@ -327,6 +331,8 @@ export default function App() {
     setSpeakerCount(null);
     setDiarPending(diarOn);
     setRefining(false);
+    setAiResult(null);
+    setAiError("");
     liveSegments.current = [];
     asrProgress.current = 0;
     diarProgress.current = 0;
@@ -508,6 +514,8 @@ export default function App() {
     setSpeakerCount(null);
     setDiarPending(false);
     setRefining(false);
+    setAiResult(null);
+    setAiError("");
     setElapsed(0);
     liveSegments.current = [];
     liveQueue.current = [];
@@ -599,6 +607,19 @@ export default function App() {
     if (!exportNames[id]) exportNames[id] = `${t.speaker} ${id + 1}`;
   }
   const plain = generatePlainText(stableWords, exportNames);
+  async function runAi(action: TranscriptAction) {
+    if (!plain.trim() || aiBusy) return;
+    setAiBusy(action);
+    setAiError("");
+    try {
+      const res = await processTranscript(plain, action, ui);
+      setAiResult({ action, text: res.result });
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : t.aiError);
+    } finally {
+      setAiBusy(null);
+    }
+  }
   const countLabel = refining
     ? t.refining
     : diarPending
@@ -704,6 +725,29 @@ export default function App() {
                 <button type="button" className={tab === "subtitles" ? "on" : ""} onClick={() => setTab("subtitles")}>{t.subtitles}</button>
               </div>
               {showSpeakerLine && <p className="speaker-summary" data-testid="speaker-count">{countLabel}</p>}
+            </div>
+          )}
+          {!recording && !showProcessing && stableWords.length > 0 && (
+            <div className="ai-actions">
+              <button type="button" className="ai-btn" data-testid="ai-summarize" disabled={Boolean(aiBusy)} onClick={() => void runAi("summarize")}>
+                {aiBusy === "summarize" ? t.aiProcessing : t.summarize}
+              </button>
+              <button type="button" className="ai-btn" data-testid="ai-cleanup" disabled={Boolean(aiBusy)} onClick={() => void runAi("cleanup")}>
+                {aiBusy === "cleanup" ? t.aiProcessing : t.cleanup}
+              </button>
+            </div>
+          )}
+          {aiError && <p className="error" data-testid="ai-error" role="alert">{aiError}</p>}
+          {aiResult && (
+            <div className="ai-card" data-testid="ai-result">
+              <div className="ai-card-head">
+                <strong>{aiResult.action === "cleanup" ? t.aiCleanup : t.aiSummary}</strong>
+                <div className="ai-card-actions">
+                  <button type="button" onClick={() => { void navigator.clipboard.writeText(aiResult.text); flash(t.copied); }}>{t.copy}</button>
+                  <button type="button" onClick={() => setAiResult(null)}>{t.close}</button>
+                </div>
+              </div>
+              <div className="ai-body" dir={transcriptDir}>{aiResult.text}</div>
             </div>
           )}
           {recording && showSpeakerLine && <p className="speaker-summary" data-testid="speaker-count">{countLabel}</p>}
@@ -914,7 +958,7 @@ export default function App() {
             <button type="button" data-testid="txt" disabled={!stableWords.length} onClick={() => downloadText(plain, `${sourceName.current}.txt`, "text/plain")}>{t.text}</button>
             <button type="button" data-testid="copy" disabled={!stableWords.length} onClick={() => { void navigator.clipboard.writeText(plain); flash(t.copied); }}>{t.copy}</button>
             <button type="button" disabled={!recChunks.length} onClick={() => downloadBlob(wavBlob(recChunks), "recording-16k.wav")}>{t.wav}</button>
-            <button type="button" onClick={() => { setWords([]); setSpeakerCount(null); setDiarError(""); setMediaUrl(null); setStatus(t.statusReady); setSheet(null); }}>{t.clear}</button>
+            <button type="button" onClick={() => { setWords([]); setSpeakerCount(null); setDiarError(""); setAiResult(null); setAiError(""); setMediaUrl(null); setStatus(t.statusReady); setSheet(null); }}>{t.clear}</button>
           </div>
         </div>
       </div>

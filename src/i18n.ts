@@ -68,6 +68,12 @@ const he = {
   licenseDiar: "Nemotron diarization",
   licenseRuntime: "ONNX Runtime",
   licenseVad: "Silero VAD",
+  summarize: "סיכום",
+  cleanup: "תיקון טקסט",
+  aiProcessing: "מעבד…",
+  aiSummary: "סיכום",
+  aiCleanup: "טקסט מתוקן",
+  aiError: "עיבוד הטקסט נכשל",
 };
 
 const en: typeof he = {
@@ -138,6 +144,12 @@ const en: typeof he = {
   licenseDiar: "Nemotron diarization",
   licenseRuntime: "ONNX Runtime",
   licenseVad: "Silero VAD",
+  summarize: "Summarize",
+  cleanup: "Clean up",
+  aiProcessing: "Processing…",
+  aiSummary: "Summary",
+  aiCleanup: "Cleaned text",
+  aiError: "Transcript processing failed",
 };
 
 export const STRINGS = { he, en };
