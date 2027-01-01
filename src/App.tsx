@@ -467,7 +467,10 @@ export default function App() {
       setDiarPending(Boolean(diarOn && pcm));
       if (diarOn && pcm) setStatus(`${t.statusDiarize}…`);
       const liveStop = hadLive
-        ? stopLiveDiarization().then((done) => done.inferMs).catch((err) => {
+        ? stopLiveDiarization().then((done) => {
+          if (done.segments.length && !liveSegments.current.length) applySegments(done.segments);
+          return done.inferMs;
+        }).catch((err) => {
           setDiarError(`${t.diarizeError}: ${err instanceof Error ? err.message : String(err)}`);
           return 0;
         })
@@ -483,8 +486,10 @@ export default function App() {
             noteProgress(done);
           });
           const labeled = assignSpeakers(wordsRef.current.filter((w) => !(w as Word & { partial?: boolean }).partial), separated.segments);
+          wordsRef.current = labeled;
           setWords(labeled);
-          setSpeakerCount(new Set(labeled.map((w) => w.speaker).filter((n): n is number => n !== undefined)).size);
+          const count = new Set(labeled.map((w) => w.speaker).filter((n): n is number => n !== undefined)).size;
+          setSpeakerCount(count || null);
           setDiarError("");
           setDiarPending(false);
           setRefining(false);
@@ -624,14 +629,14 @@ export default function App() {
     ? t.refining
     : diarPending
       ? `${t.statusDiarize}…`
-      : speakerCount === null
+      : !speakerCount
         ? ""
         : speakerCount === 1
           ? t.speakerOne
           : `${t.speakersFound} ${speakerCount} ${t.speakersMany}`;
-  const showSpeakerLine = refining || diarPending || speakerCount !== null;
+  const showSpeakerLine = refining || diarPending || (speakerCount !== null && speakerCount > 0);
   const showHero = !recording && !busy && words.length === 0 && !mediaUrl;
-  const showProcessing = busy && !recording && !refining;
+  const showProcessing = busy && !recording;
   const stage = (diarPending && progress >= 0.62 ? t.statusDiarize : status).replace(/…$/, "");
   const spoken = words.map((w) => w.text).join("");
   const hebrewChars = (spoken.match(/[\u0590-\u05FF]/g) || []).length;

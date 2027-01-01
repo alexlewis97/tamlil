@@ -48,13 +48,14 @@ async function fetchBinary(url: string): Promise<ArrayBuffer | null> {
 async function fetchJoined(url: string, missing: string): Promise<ArrayBuffer> {
   const whole = await fetchBinary(url);
   if (whole) return whole;
-  const parts: ArrayBuffer[] = [];
-  for (let i = 0; i < 32; i++) {
-    const part = await fetchBinary(`${url}.part${i}`);
+  const first = await fetchBinary(`${url}.part0`);
+  if (!first) throw new Error(missing);
+  const rest = await Promise.all([1, 2, 3, 4].map((i) => fetchBinary(`${url}.part${i}`)));
+  const parts: ArrayBuffer[] = [first];
+  for (const part of rest) {
     if (!part) break;
     parts.push(part);
   }
-  if (!parts.length) throw new Error(missing);
   return new Blob(parts).arrayBuffer();
 }
 
@@ -83,7 +84,13 @@ async function createEngine(graph: string, weights: string, mode: StreamingMode)
 }
 
 async function ensureOffline(): Promise<Engine> {
-  if (!offline) offline = await createEngine("/diar/model_quantized.onnx", "/diar/model_quantized.onnx_data", "offline");
+  if (!offline) {
+    try {
+      offline = await createEngine("/diar/model_quantized.onnx", "/diar/model_quantized.onnx_data", "offline");
+    } catch {
+      offline = await createEngine("/diar/model_q4.onnx", "/diar/model_q4.onnx_data", "offline");
+    }
+  }
   return offline;
 }
 
