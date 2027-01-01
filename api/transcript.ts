@@ -19,7 +19,7 @@ export interface ApiResponse {
 }
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
-const FREE_MODEL = "google/gemma-4-31b-it:free";
+const GEMMA4_MODELS = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"] as const;
 const MAX_TEXT_LENGTH = 100_000;
 
 function systemPrompt(action: TranscriptAction, lang: string): string {
@@ -92,53 +92,67 @@ export async function handleTranscript(
 
   const lang = typeof body.lang === "string" && body.lang.trim() ? body.lang.trim() : "he";
   const referer = headerValue(req.headers, "origin") || headerValue(req.headers, "referer") || "https://tamlil.vercel.app";
+  const messages = [
+    { role: "system", content: systemPrompt(actionRaw, lang) },
+    { role: "user", content: text },
+  ];
 
-  try {
-    const upstream = await fetchImpl(OPENROUTER_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": referer,
-        "X-Title": "HaKaldan",
-      },
-      body: JSON.stringify({
-        model: FREE_MODEL,
-        temperature: 0.3,
-        messages: [
-          { role: "system", content: systemPrompt(actionRaw, lang) },
-          { role: "user", content: text },
-        ],
-      }),
-    });
+  let lastStatus = 502;
+  let lastError = "Failed to reach OpenRouter.";
 
-    const data = (await upstream.json().catch(() => null)) as {
-      model?: string;
-      choices?: Array<{ message?: { content?: string } }>;
-      error?: { message?: string };
-    } | null;
+  for (const model of GEMMA4_MODELS) {
+    try {
+      const upstream = await fetchImpl(OPENROUTER_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+          "HTTP-Referer": referer,
+          "X-Title": "HaKaldan",
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.3,
+          messages,
+        }),
+      });
 
-    if (!upstream.ok) {
-      const upstreamMsg = data?.error?.message || `OpenRouter request failed (${upstream.status})`;
-      res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
-        error: upstreamMsg,
+      const data = (await upstream.json().catch(() => null)) as {
+        model?: string;
+        choices?: Array<{ message?: { content?: string } }>;
+        error?: { message?: string; metadata?: { raw?: string } };
+      } | null;
+
+      if (!upstream.ok) {
+        const rawDetail = data?.error?.metadata?.raw;
+        const msg = data?.error?.message || `OpenRouter request failed (${upstream.status})`;
+        lastStatus = upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502;
+        lastError = rawDetail && msg === "Provider returned error" ? `${msg}: ${rawDetail}` : msg;
+        if (upstream.status === 401 || upstream.status === 403 || upstream.status === 400) {
+          break;
+        }
+        continue;
+      }
+
+      const content = data?.choices?.[0]?.message?.content?.trim();
+      if (!content) {
+        lastStatus = 502;
+        lastError = "OpenRouter returned an empty response.";
+        continue;
+      }
+
+      res.status(200).json({
+        result: content,
+        model: data?.model || model,
       });
       return;
+    } catch {
+      lastStatus = 502;
+      lastError = "Failed to reach OpenRouter.";
     }
-
-    const content = data?.choices?.[0]?.message?.content?.trim();
-    if (!content) {
-      res.status(502).json({ error: "OpenRouter returned an empty response." });
-      return;
-    }
-
-    res.status(200).json({
-      result: content,
-      model: data?.model || FREE_MODEL,
-    });
-  } catch {
-    res.status(502).json({ error: "Failed to reach OpenRouter." });
   }
+
+  res.status(lastStatus).json({ error: lastError });
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
