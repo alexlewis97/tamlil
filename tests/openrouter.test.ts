@@ -67,7 +67,7 @@ test("validates transcript text and action", async () => {
   }
 });
 
-test("calls OpenRouter with google/gemma-4-31b-it:free and never exposes the API key", async () => {
+test("calls OpenRouter with upstage/solar-mini-4-5 and never exposes the API key", async () => {
   const prev = process.env.OPENROUTER_API_KEY;
   process.env.OPENROUTER_API_KEY = "sk-or-test-secret-123";
   let capturedUrl = "";
@@ -78,7 +78,7 @@ test("calls OpenRouter with google/gemma-4-31b-it:free and never exposes the API
     capturedInit = init;
     return new Response(
       JSON.stringify({
-        model: "google/gemma-4-31b-it:free",
+        model: "upstage/solar-mini-4-5",
         choices: [{ message: { content: "סיכום קצר של השיחה." } }],
       }),
       { status: 200, headers: { "Content-Type": "application/json" } },
@@ -103,12 +103,12 @@ test("calls OpenRouter with google/gemma-4-31b-it:free and never exposes the API
     assert.equal(reqHeaders.Authorization, "Bearer sk-or-test-secret-123");
 
     const sentBody = JSON.parse(String(capturedInit?.body)) as { model: string; messages: Array<{ role: string; content: string }> };
-    assert.equal(sentBody.model, "google/gemma-4-31b-it:free");
+    assert.equal(sentBody.model, "upstage/solar-mini-4-5");
     assert.equal(sentBody.messages[1].content, "דובר 1: שלום לכולם");
 
     assert.deepEqual(out.body, {
       result: "סיכום קצר של השיחה.",
-      model: "google/gemma-4-31b-it:free",
+      model: "upstage/solar-mini-4-5",
     });
     assert.equal(JSON.stringify(out.body).includes("sk-or-test-secret-123"), false);
   } finally {
@@ -117,7 +117,7 @@ test("calls OpenRouter with google/gemma-4-31b-it:free and never exposes the API
   }
 });
 
-test("falls back to google/gemma-4-26b-a4b-it:free when 31B provider errors", async () => {
+test("falls back to google/gemma-4-31b-it:free when primary provider errors", async () => {
   const prev = process.env.OPENROUTER_API_KEY;
   process.env.OPENROUTER_API_KEY = "sk-or-test-secret-123";
   const triedModels: string[] = [];
@@ -125,7 +125,7 @@ test("falls back to google/gemma-4-26b-a4b-it:free when 31B provider errors", as
   const mockFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
     const parsed = JSON.parse(String(init?.body)) as { model: string };
     triedModels.push(parsed.model);
-    if (parsed.model === "google/gemma-4-31b-it:free") {
+    if (parsed.model === "upstage/solar-mini-4-5") {
       return new Response(
         JSON.stringify({ error: { message: "Provider returned error" } }),
         { status: 502, headers: { "Content-Type": "application/json" } },
@@ -133,7 +133,7 @@ test("falls back to google/gemma-4-26b-a4b-it:free when 31B provider errors", as
     }
     return new Response(
       JSON.stringify({
-        model: "google/gemma-4-26b-a4b-it:free",
+        model: "google/gemma-4-31b-it:free",
         choices: [{ message: { content: "סיכום מתוך מודל הגיבוי." } }],
       }),
       { status: 200, headers: { "Content-Type": "application/json" } },
@@ -152,10 +152,10 @@ test("falls back to google/gemma-4-26b-a4b-it:free when 31B provider errors", as
     );
 
     assert.equal(out.statusCode, 200);
-    assert.deepEqual(triedModels, ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"]);
+    assert.deepEqual(triedModels, ["upstage/solar-mini-4-5", "google/gemma-4-31b-it:free"]);
     assert.deepEqual(out.body, {
       result: "סיכום מתוך מודל הגיבוי.",
-      model: "google/gemma-4-26b-a4b-it:free",
+      model: "google/gemma-4-31b-it:free",
     });
   } finally {
     if (prev === undefined) delete process.env.OPENROUTER_API_KEY;

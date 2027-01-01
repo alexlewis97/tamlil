@@ -19,7 +19,7 @@ export interface ApiResponse {
 }
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
-const GEMMA4_MODELS = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"] as const;
+const MODELS = ["upstage/solar-mini-4-5", "google/gemma-4-31b-it:free"] as const;
 const MAX_TEXT_LENGTH = 100_000;
 
 function systemPrompt(action: TranscriptAction, lang: string): string {
@@ -100,7 +100,7 @@ export async function handleTranscript(
   let lastStatus = 502;
   let lastError = "Failed to reach OpenRouter.";
 
-  for (const model of GEMMA4_MODELS) {
+  for (const model of MODELS) {
     try {
       const upstream = await fetchImpl(OPENROUTER_URL, {
         method: "POST",

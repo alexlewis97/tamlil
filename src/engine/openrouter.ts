@@ -33,6 +33,6 @@ export async function processTranscript(
 
   return {
     result: data.result,
-    model: data.model || "google/gemma-4-31b-it:free",
+    model: data.model || "upstage/solar-mini-4-5",
   };
 }
